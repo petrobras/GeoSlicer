@@ -3,6 +3,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import qt
 import slicer
 from commons.screenshot.Screenshot import ScreenshotWidget
 from commons.slicer.helpers import tryGetNode
@@ -63,11 +64,9 @@ class ScreenshotTest(LTracePluginTest):
         viewComboBox.setCurrentText(table.GetName())
         process_events()
 
-        assert viewComboBox.count == 6, f"Expected 6 itens, but got {viewComboBox.count}"
+        assert viewComboBox.count == 8, f"Expected 8 itens, but got {viewComboBox.count}"
 
-        screenshotOptions = (
-            [screenshotWidget.THREED_VIEW_OPTION] + screenshotWidget.VIEW_OPTION + ["TEST_VOLUME", "TEST_TABLE"]
-        )
+        screenshotOptions = screenshotWidget.FIXED_OPTIONS + ["TEST_VOLUME", "TEST_TABLE"]
 
         for index in range(0, viewComboBox.count):
             assert viewComboBox.itemText(index) in screenshotOptions, (
@@ -115,3 +114,56 @@ class ScreenshotTest(LTracePluginTest):
         wait(1)
 
         self.run_screenshot("3D View")
+
+    def run_view_group_screenshot(self, option: str, expectedSuffixes: list, expectedGrid: tuple, layout=None) -> None:
+        load_project(project_file_path=SCREENSHOT_PROJECT_FILE)
+        wait(1)
+        if layout is not None:
+            slicer.app.layoutManager().setLayout(layout)
+            process_events()
+
+        self.run_screenshot(option)
+
+        fileName = option.replace(" ", "_")
+        viewImages = []
+        for suffix in expectedSuffixes:
+            viewFile = self.tempDirectory / f"{fileName}_{suffix}.png"
+            assert viewFile.exists(), f"Expected {viewFile} to exist, but was not found"
+            viewImages.append(qt.QImage(viewFile.as_posix()))
+
+        mosaic = qt.QImage((self.tempDirectory / f"{fileName}.png").as_posix())
+        assert not mosaic.isNull(), "Mosaic image could not be loaded"
+
+        columns, rows = expectedGrid
+        expectedWidth = max(image.width() for image in viewImages) * columns
+        expectedHeight = max(image.height() for image in viewImages) * rows
+        assert (mosaic.width(), mosaic.height()) == (expectedWidth, expectedHeight), (
+            f"Expected a {expectedWidth}x{expectedHeight} mosaic, but got {mosaic.width()}x{mosaic.height()}"
+        )
+
+    def test_export_all_views(self):
+        """
+        Tests capturing the 3D and 2D slice views into separate images plus a 2x2 mosaic
+        """
+        self.run_view_group_screenshot(ScreenshotWidget.ALL_VIEWS_OPTION, ["Red", "3D", "Green", "Yellow"], (2, 2))
+
+    def test_export_all_2d_slices(self):
+        """
+        Tests capturing the 2D slice views into separate images plus a 1x3 mosaic
+        """
+        self.run_view_group_screenshot(ScreenshotWidget.ALL_SLICES_OPTION, ["Red", "Green", "Yellow"], (3, 1))
+
+    def test_export_view_group_restores_layout(self):
+        """
+        Tests that a layout missing some views is temporarily switched and then restored
+        """
+        redOnlyLayout = slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView
+        self.run_view_group_screenshot(
+            ScreenshotWidget.ALL_VIEWS_OPTION, ["Red", "3D", "Green", "Yellow"], (2, 2), layout=redOnlyLayout
+        )
+
+        layoutManager = slicer.app.layoutManager()
+
+        assert layoutManager.layout == redOnlyLayout, (
+            f"Expected the Red-only layout to be restored, but got {layoutManager.layout}"
+        )
