@@ -167,3 +167,35 @@ class ScreenshotTest(LTracePluginTest):
         assert layoutManager.layout == redOnlyLayout, (
             f"Expected the Red-only layout to be restored, but got {layoutManager.layout}"
         )
+
+    def test_export_view_group_declines_overwrite(self):
+        """
+        Tests that declining to replace an existing per-view file aborts the capture without writing anything
+        """
+        load_project(project_file_path=SCREENSHOT_PROJECT_FILE)
+        wait(1)
+
+        option = ScreenshotWidget.ALL_SLICES_OPTION
+        fileName = option.replace(" ", "_")
+        filePath = self.tempDirectory / f"{fileName}.png"
+        filePath.write_bytes(b"existing")
+        existingViewFile = self.tempDirectory / f"{fileName}_Red.png"
+        existingViewFile.write_bytes(b"existing")
+
+        screenshotWidget = ScreenshotWidget()
+        screenshotWidget.viewCombobox.setCurrentText(option)
+        process_events()
+
+        with patch("qt.QFileDialog.getSaveFileName", return_value=filePath.as_posix()):
+            with patch("slicer.util.confirmYesNoDisplay", return_value=False) as mockConfirm:
+                with patch("commons.screenshot.Screenshot.ScreenshotWidget.accept") as mockAccept:
+                    screenshotWidget.onSaveAs()
+
+        process_events()
+        assert mockConfirm.call_count == 1, f"Expected one confirmation, but got {mockConfirm.call_count}"
+        message = mockConfirm.call_args.args[0]
+        for existingFile in (filePath, existingViewFile):
+            assert existingFile.name in message, f"Expected {existingFile.name} to be listed in: {message}"
+        assert not mockAccept.called, "The dialog should stay open when the overwrite is declined"
+        assert filePath.read_bytes() == b"existing", "The existing mosaic file should not be replaced"
+        assert existingViewFile.read_bytes() == b"existing", "The existing view file should not be replaced"

@@ -98,6 +98,11 @@ def _suffixedFileName(fileName, viewName):
     return str(path.with_name(f"{path.stem}_{suffix}{path.suffix}"))
 
 
+def viewGroupFileNames(fileName, viewNames):
+    """Return the files where each view of a group is saved, besides the mosaic saved at fileName."""
+    return [_suffixedFileName(fileName, viewName) for viewName in viewNames]
+
+
 def _buildMosaic(imageFiles, columns, isTransparent, fileName):
     """Compose the images into a grid, each one centered in a cell as large as the biggest image."""
     images = [qt.QImage(str(imageFile)) for imageFile in imageFiles]
@@ -138,11 +143,9 @@ def _captureViewGroup(viewNames, columns, isTransparent, fileName):
 
     try:
         slicer.util.forceRenderAllViews()
-        viewFiles = []
-        for viewName in viewNames:
-            viewFile = _suffixedFileName(fileName, viewName)
+        viewFiles = viewGroupFileNames(fileName, viewNames)
+        for viewName, viewFile in zip(viewNames, viewFiles):
             _captureView(viewName, isTransparent, viewFile)
-            viewFiles.append(viewFile)
     finally:
         if switchLayout:
             layoutManager.setLayout(previousLayout)
@@ -413,11 +416,39 @@ class ScreenshotWidget(qt.QDialog):
         if not fileName.lower().endswith(".png"):
             fileName += ".png"
 
+        if viewName in self.VIEW_GROUPS and not self._confirmOverwriteViewFiles(fileName, viewName):
+            return
+
         directory = str(Path(fileName).parent.absolute())
         slicer.app.settings().setValue(self.VIEW_SETTINGS_KEY, viewName)
         slicer.app.settings().setValue(self.IS_TRANSPARENT_SETTINGS_KEY, str(isTransparent))
         slicer.app.settings().setValue(self.SAVE_DIRECTORY_SETTINGS_KEY, directory)
 
+        try:
+            self._capture(viewName, viewIndex, isTransparent, fileName)
+        except Exception as error:
+            slicer.util.errorDisplay(f"Failed to save the screenshot:\n{error}", parent=self)
+            return
+
+        self.accept()
+
+    def _confirmOverwriteViewFiles(self, fileName, viewName):
+        """The save dialog only asks about the mosaic file, so ask before overwriting the files of each view.
+
+        The mosaic file is listed too, so the message shows everything that will be replaced.
+        """
+        viewNames, _ = self.VIEW_GROUPS[viewName]
+        viewFiles = [Path(viewFile) for viewFile in viewGroupFileNames(fileName, viewNames)]
+        if not any(viewFile.exists() for viewFile in viewFiles):
+            return True  # Only the mosaic may exist, and the save dialog already asked about it
+        existingFiles = [path.name for path in [Path(fileName), *viewFiles] if path.exists()]
+        return slicer.util.confirmYesNoDisplay(
+            "The following files already exist and will be replaced:\n" + "\n".join(existingFiles) + "\n\nContinue?",
+            windowTitle="Replace files",
+            parent=self,
+        )
+
+    def _capture(self, viewName, viewIndex, isTransparent, fileName):
         if viewName == self.THREED_VIEW_OPTION:
             _capture3DView(isTransparent, fileName)
 
@@ -434,8 +465,6 @@ class ScreenshotWidget(qt.QDialog):
                 _captureGraphView(id, fileName)
             else:
                 _captureSliceView(f"ImageLogSliceView{id}", isTransparent, fileName)
-
-        self.accept()
 
     def onReject(self):
         self.saved_lines = []
