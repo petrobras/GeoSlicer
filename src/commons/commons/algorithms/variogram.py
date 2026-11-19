@@ -98,6 +98,8 @@ class GeneralizedVariogram(DirectionalVariogram):
 
         # model can be function or a string
         self._model = None
+        self._model_name = None
+        self._is_model_custom = False
         self.set_model(model_name=model)
 
         # direction (azimuth and dip)
