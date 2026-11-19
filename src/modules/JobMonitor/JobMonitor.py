@@ -205,34 +205,6 @@ def should_allow_reconnect(status: str, host_connected: bool) -> bool:
     return not host_connected or status in NOT_POLLING_STATES
 
 
-def mountForCollect(job: JobExecutor):
-    """The job with its task handler attached, or None when it cannot have one.
-
-    Jobs read back from disk that had already finished are never mounted: there
-    is nothing to poll, so resume_all skips them. Their handler only exists to
-    collect results, so it is built here, on demand. Without it the COLLECT
-    event is dropped by JobExecutor.process and loading results does nothing,
-    with no message at all.
-    """
-    if job.task_handler is not None:
-        return job
-
-    try:
-        job = JobManager.mount(job)
-    except Exception as e:
-        logging.exception(f"Could not mount job {job.uid} to load its results.")
-        slicer.util.errorDisplay(f"Could not prepare job '{job.name}' to load its results.\nCause: {repr(e)}")
-        return None
-
-    if job.task_handler is None:
-        slicer.util.errorDisplay(
-            f"Results of job '{job.name}' cannot be loaded: no loader is registered for job type '{job.job_type}'."
-        )
-        return None
-
-    return job
-
-
 class ThreeWayQuestion(qt.QMessageBox):
     def __init__(self, jobname, parent=None):
         super().__init__(parent)
@@ -1020,10 +992,6 @@ class JobMonitorLogic(LTracePluginLogic):
             logging.error(f"Failed to reconnect job {job.uid}. Cause: {repr(e)}")
 
     def loadResults(self, job):
-        job = mountForCollect(job)
-        if job is None:
-            return
-
         if job.status == JOB_STATE_COMPLETED:
             job.process(JOB_EVENT_COLLECT, JobManager, JobManager.connections)
         elif job.status == JOB_STATE_RUNNING and job.polling_enabled:

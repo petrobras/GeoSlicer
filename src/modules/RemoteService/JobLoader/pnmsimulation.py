@@ -20,7 +20,6 @@ def pnmsimulation_loader(job: JobExecutor):
         handler.job_remote_path = PurePosixPath(job_remote_path)
     if job_local_path:
         handler.job_local_path = Path(job_local_path)
-        handler.job_dir_name = handler.job_local_path.name
     handler.slurm_job_ids = slurm_job_ids or []
     job.task_handler = handler
     logging.debug(f"Mounted pnmsimulation job {job.uid}.")
