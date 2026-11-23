@@ -20,5 +20,9 @@ def usePlaceholderIconIfMissing(slicerModule) -> bool:
     """Give a loaded module the puzzle icon if it has none of its own. Returns whether it did."""
     if not hasDefaultIcon(slicerModule.icon):
         return False
-    slicerModule.icon = svgToQIcon(getResourcePath("Icons") / "svg" / "Puzzle.svg")
+    try:
+        slicerModule.icon = svgToQIcon(getResourcePath("Icons") / "svg" / "Puzzle.svg")
+    except AttributeError:
+        # Some module types, such as qSlicerCLIModule, have a read-only icon
+        return False
     return True
