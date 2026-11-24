@@ -663,18 +663,34 @@ class JobManager:
 
             logging.error(traceback.format_exc())
 
+    @staticmethod
+    def _entries_for(djobs: Dict, uid: str) -> List[str]:
+        """Keys of every entry in a loaded jobs file that belongs to the job ``uid``.
+
+        Matches the key and the entry's own "uid" field alike: load_jobs manages a
+        job by the uid inside its entry, so when the key disagrees with it (an
+        entry edited or copied by hand), popping by key alone missed it and the
+        job came back on every restart.
+        """
+        return [key for key, djob in djobs.items() if key == uid or (isinstance(djob, dict) and djob.get("uid") == uid)]
+
     @classmethod
     def delete_on_disk(cls, uid):
+        jobfile = cls.storage
         try:
-            jobfile = cls.storage
-            djobs = cls.loadjson(jobfile)
-            djobs.pop(uid)
-            with open(jobfile, "w") as f:
-                json.dump(djobs, f)
-        except KeyError:
-            pass
+            with cls.storage_lock:
+                djobs = cls.loadjson(jobfile)
+                keys = cls._entries_for(djobs, uid)
+                if not keys:
+                    logging.info(f"Job {uid} is not in {jobfile}. Nothing to delete on disk.")
+                    return
+
+                for key in keys:
+                    djobs.pop(key)
+                with open(jobfile, "w") as f:
+                    json.dump(djobs, f)
         except Exception as e:
-            logging.warning(f"Error deleting job: {e}")
+            logging.warning(f"Error deleting job {uid}: {e}")
 
     @staticmethod
     def loadjson(path: Path):
