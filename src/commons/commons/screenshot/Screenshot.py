@@ -10,6 +10,7 @@ from commons.slicer_utils import getResourcePath
 
 GRAPHIC_VIEW_DATA = "GraphicViewData"
 SLICE_VIEW_DATA = "SliceViewData"
+THREED_VIEW_NAME = "3D View"
 
 
 def _captureRenderWindow(renderWindow, isTransparent, fileName):
@@ -71,9 +72,6 @@ def _captureSliceView(sliceName, isTransparent, fileName):
         view.setBackgroundColor(color)
         view.setBackgroundColor2(color2)
         renderWindow.SetAlphaBitPlanes(alphaBitPlanes)
-
-
-THREED_VIEW_NAME = "3D View"
 
 
 def _isViewShown(viewName):
@@ -146,12 +144,12 @@ def _captureViewGroup(viewNames, columns, isTransparent, fileName):
         viewFiles = viewGroupFileNames(fileName, viewNames)
         for viewName, viewFile in zip(viewNames, viewFiles):
             _captureView(viewName, isTransparent, viewFile)
+        _buildMosaic(viewFiles, columns, isTransparent, fileName)
     finally:
         if switchLayout:
             layoutManager.setLayout(previousLayout)
             slicer.app.processEvents()
 
-    _buildMosaic(viewFiles, columns, isTransparent, fileName)
     return viewFiles
 
 

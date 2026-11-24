@@ -168,6 +168,71 @@ class ScreenshotTest(LTracePluginTest):
             f"Expected the Red-only layout to be restored, but got {layoutManager.layout}"
         )
 
+    def run_failing_view_group_screenshot(self, option: str, failingTarget: str, sideEffect, layout=None):
+        """Run a view group capture with failingTarget patched to raise, returning the mocks and the mosaic path."""
+        load_project(project_file_path=SCREENSHOT_PROJECT_FILE)
+        wait(1)
+        if layout is not None:
+            slicer.app.layoutManager().setLayout(layout)
+            process_events()
+
+        screenshotWidget = ScreenshotWidget()
+        screenshotWidget.viewCombobox.setCurrentText(option)
+        process_events()
+
+        filePath = self.tempDirectory / f"{option.replace(' ', '_')}.png"
+        with patch("qt.QFileDialog.getSaveFileName", return_value=filePath.as_posix()):
+            with patch(f"commons.screenshot.Screenshot.{failingTarget}", side_effect=sideEffect) as mockFailing:
+                with patch("slicer.util.errorDisplay") as mockError:
+                    with patch("commons.screenshot.Screenshot.ScreenshotWidget.accept") as mockAccept:
+                        screenshotWidget.onSaveAs()
+
+        process_events()
+        assert mockError.call_count == 1, f"Expected one error message, but got {mockError.call_count}"
+        assert not mockAccept.called, "The dialog should stay open when the capture fails"
+        assert not filePath.exists(), f"Expected no mosaic at {filePath} after a failed capture"
+        return mockFailing, mockError
+
+    def test_export_view_group_capture_failure_restores_layout(self):
+        """
+        Tests that a view failing to be captured shows an error, stops the capture and still restores the layout
+        """
+        redOnlyLayout = slicer.vtkMRMLLayoutNode.SlicerLayoutOneUpRedSliceView
+        mockCaptureView, mockError = self.run_failing_view_group_screenshot(
+            ScreenshotWidget.ALL_VIEWS_OPTION,
+            "_captureView",
+            [None, RuntimeError("Simulated capture failure")],
+            layout=redOnlyLayout,
+        )
+
+        assert mockCaptureView.call_count == 2, (
+            f"Expected the capture to stop at the failing view, but got {mockCaptureView.call_count} calls"
+        )
+        message = mockError.call_args.args[0]
+        assert "Simulated capture failure" in message, f"Expected the failure reason in: {message}"
+
+        layoutManager = slicer.app.layoutManager()
+        assert layoutManager.layout == redOnlyLayout, (
+            f"Expected the Red-only layout to be restored after the failure, but got {layoutManager.layout}"
+        )
+
+    def test_export_view_group_mosaic_failure(self):
+        """
+        Tests that a failure composing the mosaic shows an error and keeps the dialog open, after the views are saved
+        """
+        option = ScreenshotWidget.ALL_SLICES_OPTION
+        _, mockError = self.run_failing_view_group_screenshot(
+            option, "_buildMosaic", RuntimeError("Simulated mosaic failure")
+        )
+
+        message = mockError.call_args.args[0]
+        assert "Simulated mosaic failure" in message, f"Expected the failure reason in: {message}"
+
+        fileName = option.replace(" ", "_")
+        for suffix in ["Red", "Green", "Yellow"]:
+            viewFile = self.tempDirectory / f"{fileName}_{suffix}.png"
+            assert viewFile.exists(), f"Expected {viewFile} to be captured before the mosaic failure"
+
     def test_export_view_group_declines_overwrite(self):
         """
         Tests that declining to replace an existing per-view file aborts the capture without writing anything
