@@ -54,6 +54,10 @@ MAX_UNKNOWN_POLLS = 12
 
 
 class LBPMSimulationHandler(SlurmJobStatusMixin):
+    # Served from files already on this machine: no connection needed (see
+    # JobExecutor.process). Collect also builds nodes, so it stays on the UI thread.
+    offline_events = frozenset({JOB_EVENT_COLLECT})
+
     def __init__(
         self,
         spec: LBPMJobSpec,

@@ -92,6 +92,40 @@ class JobManager:
 
         return mounted
 
+    @classmethod
+    def ensure_mounted(cls, job: JobExecutor) -> JobExecutor:
+        """Give a job its task handler if it has none, and never change its state.
+
+        Returns the job to work with, mounted or not.
+
+        For jobs that are not going to be polled, such as finished ones. They
+        still need the handler: Open delivers COLLECT through it, and
+        Cancel/Delete delivers CANCEL, the remote cleanup. Without it both are
+        dropped silently.
+
+        A job that already has a handler is left alone. That handler may carry
+        state built at submission that the loader cannot rebuild from details.
+
+        A failure is recorded and leaves the status alone. Going through
+        resume() would turn the failure into IDLE, so a COMPLETED job would show
+        IDLE for the rest of the session and Open would retry the loader.
+        """
+        if job.task_handler is not None:
+            return job
+
+        try:
+            return cls.mount(job)
+        except Exception:
+            import traceback
+
+            logging.exception(f"Failed to mount job {job.uid}. Open and Cancel/Delete will not reach it.")
+            cls.set_state(
+                job.uid,
+                status=job.status,
+                traceback={"[ERROR] Unable to load job": traceback.format_exc()},
+            )
+            return job
+
     @staticmethod
     def keepWorking():
         return JobManager.keep_working
@@ -515,12 +549,13 @@ class JobManager:
     def resume_all(cls):
         """Restart polling for the jobs that still have something to poll.
 
-        Runs at startup, before any login dialog. Two kinds of job are left
-        alone:
+        Runs at startup, before any login dialog. Two kinds of job are not
+        resumed:
 
           * finished ones -- there is nothing to poll, and resuming them would
             flag them NOT CONNECTED for no reason, a state the monitor refuses
-            to cancel;
+            to cancel. They are still mounted (see ensure_mounted), or Open
+            and Cancel/Delete would do nothing after a restart;
           * ones whose host has no stored credential -- the connection cannot
             succeed, and the monitor thread has no way to ask for one.
 
@@ -536,6 +571,10 @@ class JobManager:
 
             try:
                 if job.status in JOB_TERMINAL_STATES:
+                    # Not polled, but mounted: Open and Cancel/Delete go
+                    # through the handler. Needs no connection, so a missing
+                    # credential does not matter here.
+                    cls.ensure_mounted(job)
                     logging.info(f"Job {uid} already finished ({job.status}). Skipping resume.")
                     continue
 

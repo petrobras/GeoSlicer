@@ -45,6 +45,10 @@ def truncate_relative_path_on(dirname: str, path: Path):
 
 
 class OneResultSlurmHandler(SlurmJobStatusMixin):
+    # Served from files already on this machine: no connection needed (see
+    # JobExecutor.process). Collect also builds nodes, so it stays on the UI thread.
+    offline_events = frozenset({JOB_EVENT_COLLECT})
+
     JOB_ID_PATTERN = re.compile("job_id = ([a-zA-Z0-9]+)")
     TRACEBACK_PATTERN = r"Traceback[\s\S]*?(?:File[\s\S]*?)+\w+Error:.*"
 
@@ -407,6 +411,7 @@ class OneResultSlurmHandler(SlurmJobStatusMixin):
         done = []
         for local_file in self.results:
             done.append(local_file.exists())
+            print(local_file, done[-1])
 
         return all(done) if strict else any(done)
 

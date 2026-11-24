@@ -42,6 +42,10 @@ _1hour = 3600  # seconds
 
 
 class PoreNetworkSimulationHandler(SlurmJobStatusMixin):
+    # Served from files already on this machine: no connection needed (see
+    # JobExecutor.process). Collect also builds nodes, so it stays on the UI thread.
+    offline_events = frozenset({JOB_EVENT_COLLECT})
+
     JOB_ID_PATTERN = re.compile("job_id = ([a-zA-Z0-9]+)")
 
     def __init__(self, pore_table_node_id, params, prefix, simulation_intervals=None, job_dir_name=None) -> None:

@@ -97,6 +97,23 @@ class JobExecutor:
         tasker.set_state(self.uid, status=status, traceback={title: reason})
 
     def process(self, event, tasker, connection_pool, **kwargs):
+        if self.task_handler is None:
+            # Nothing would receive the event, so do not connect. Connecting
+            # here used to cost Open a connection, and possibly an SSH
+            # handshake on the UI thread, only to drop the event silently.
+            logging.warning(
+                f"Job {self.uid} has no task handler (no loader mounted for '{self.job_type}'). Dropping event {event}."
+            )
+            return
+
+        if event in getattr(self.task_handler, "offline_events", frozenset()):
+            # The handler serves this event from files already on this machine,
+            # so do not connect. Connecting cost Open an SSH handshake on the UI
+            # thread, and refused it outright when the host was disconnected or
+            # had no stored password, though nothing remote was needed.
+            self._deliver(event, tasker, None, **kwargs)
+            return
+
         client = None
 
         try:
@@ -153,9 +170,11 @@ class JobExecutor:
         except Exception as e:
             logging.error(f"Connection failed when sending event {event} to job {self.uid}. Cause: {repr(e)}")
 
+        self._deliver(event, tasker, client, **kwargs)
+
+    def _deliver(self, event, tasker, client, **kwargs):
         try:
-            if self.task_handler:
-                self.task_handler(tasker, self.uid, event, client=client, **kwargs)
+            self.task_handler(tasker, self.uid, event, client=client, **kwargs)
         except Exception as e:
             logging.error(f"Failed to send event {event} to job {self.uid}. Cause: {repr(e)}")
             raise
