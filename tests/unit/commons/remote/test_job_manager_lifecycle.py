@@ -501,3 +501,144 @@ class TestFinishedJobsAreMountedAtStartup:
         handler.assert_called_once_with(
             manager, UID, JOB_EVENT_COLLECT, client=manager.connections.connect.return_value
         )
+
+
+class TestJobsFileKeyDisagreesWithUid:
+    """An entry in jobs.json filed under a key other than its own "uid" (seen
+    in the field: key 80b811a3-..., uid 81b811a3-...). load_jobs manages the
+    job by its uid, so Cancel/Delete removes it by that uid; popping the file
+    by key alone missed the entry, swallowed the KeyError, and the job came
+    back on every restart."""
+
+    KEY = "80b811a3-514d-4d8d-b611-e4c58cf2bd93"
+    REAL_UID = "81b811a3-514d-4d8d-b611-e4c58cf2bd93"
+
+    @pytest.fixture
+    def written(self, manager, monkeypatch):
+        import json
+
+        from commons.remote import connections
+
+        Host = TestFinishedJobsAreMountedAtStartup._Host
+        monkeypatch.setattr(connections, "PROTOCOL_HANDLERS", {"fake": Host})
+        job = JobExecutor(self.REAL_UID, None, Host(), name="psd", job_type="microtom")
+        job.status = JOB_STATE_PENDING
+        other = JobExecutor("other-uid", None, Host(), name="other", job_type="microtom")
+        manager.storage.write_text(json.dumps({self.KEY: job.to_dict(), "other-uid": other.to_dict()}))
+        return job
+
+    def _on_disk(self, manager):
+        import json
+
+        return json.loads(manager.storage.read_text())
+
+    def test_the_job_is_managed_under_its_own_uid(self, manager, written):
+        manager.load_jobs()
+        assert self.REAL_UID in manager.jobs
+        assert self.KEY not in manager.jobs
+
+    def test_remove_deletes_it_from_disk(self, manager, written):
+        manager.load_jobs()
+        manager.remove(self.REAL_UID)
+
+        assert list(self._on_disk(manager)) == ["other-uid"]
+
+    def test_it_does_not_come_back_on_a_restart(self, manager, written, monkeypatch):
+        manager.load_jobs()
+        manager.remove(self.REAL_UID)
+
+        monkeypatch.setattr(JobManager, "jobs", OrderedDict())
+        manager.load_jobs()
+        assert list(manager.jobs) == ["other-uid"]
+
+    def test_persist_replaces_the_stale_entry_instead_of_duplicating_it(self, manager, written):
+        manager.load_jobs()
+        manager.persist(self.REAL_UID)
+
+        on_disk = self._on_disk(manager)
+        assert sorted(on_disk) == sorted([self.REAL_UID, "other-uid"])
+        assert on_disk[self.REAL_UID]["uid"] == self.REAL_UID
+
+    def test_removing_a_job_not_on_disk_leaves_the_file_alone(self, manager, written):
+        before = manager.storage.read_text()
+        manager.delete_on_disk("never-written")
+        assert manager.storage.read_text() == before
+
+
+class TestPersistRacingRemove:
+    """persist runs on the monitor thread, inside a handler; remove can run on
+    the UI thread (Unlink from cluster). Both rewrite the whole jobs file, so a
+    persist that had read the file before a removal used to write it back
+    afterwards with the removed job still in it, and the job reappeared on the
+    next restart."""
+
+    def _seed(self, manager):
+        import json
+
+        manager.storage.write_text(json.dumps({UID: {"uid": UID}, "other": {"uid": "other"}}))
+
+    def _on_disk(self, manager):
+        import json
+
+        return list(json.loads(manager.storage.read_text()))
+
+    def test_a_persist_in_flight_does_not_bring_a_removed_job_back(self, manager):
+        import threading
+
+        job = add_job(manager, UID, JOB_STATE_RUNNING)
+        self._seed(manager)
+        inside, release = threading.Event(), threading.Event()
+
+        def slow_to_dict():
+            # persist is past reading the file and the registry, about to write.
+            inside.set()
+            release.wait(5)
+            return {"uid": UID}
+
+        job.to_dict = slow_to_dict
+
+        persisting = threading.Thread(target=manager.persist, args=(UID,))
+        persisting.start()
+        assert inside.wait(5)
+        removing = threading.Thread(target=manager.remove, args=(UID,))
+        removing.start()
+        removing.join(0.2)  # unguarded, the removal finishes here, before persist writes
+        release.set()
+        persisting.join(5)
+        removing.join(5)
+
+        assert not persisting.is_alive() and not removing.is_alive()
+        assert UID not in manager.jobs
+        assert self._on_disk(manager) == ["other"]
+
+    def test_a_persist_after_the_removal_writes_nothing(self, manager, caplog):
+        import logging
+
+        job = add_job(manager, UID, JOB_STATE_RUNNING)
+        job.to_dict = lambda: {"uid": UID}
+        self._seed(manager)
+
+        manager.remove(UID)
+        with caplog.at_level(logging.ERROR):
+            manager.persist(UID)
+
+        assert self._on_disk(manager) == ["other"]
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_remove_from_a_handler_holding_read_lock_does_not_deadlock(self, manager):
+        import threading
+
+        add_job(manager, UID, JOB_STATE_RUNNING).to_dict = lambda: {"uid": UID}
+        self._seed(manager)
+
+        def handler_cleanup():
+            with manager.read_lock:
+                manager.persist(UID)
+                manager.remove(UID)
+
+        worker = threading.Thread(target=handler_cleanup)
+        worker.start()
+        worker.join(5)
+
+        assert not worker.is_alive()
+        assert self._on_disk(manager) == ["other"]

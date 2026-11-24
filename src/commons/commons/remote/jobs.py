@@ -41,6 +41,14 @@ class JobManager:
 
     read_lock = Lock()
 
+    # Serializes every read-modify-write of the jobs file. persist runs on the
+    # monitor thread (inside handlers) and delete_on_disk on whichever thread
+    # removes the job (the UI for Unlink); unguarded, a persist that read the
+    # file before a removal wrote it back afterwards, job included, and the
+    # job came back on the next restart. Not read_lock: handlers already hold
+    # that when they call persist or remove, and it is not reentrant.
+    storage_lock = Lock()
+
     # Requests riding the agenda -- see request_connect, request_close and
     # request_cancel. The entry's uid slot carries the request id and the
     # payload waits here, so the agenda keeps its (due, uid, event, epoch)
@@ -433,9 +441,12 @@ class JobManager:
 
     @classmethod
     def remove(cls, uid):
+        # Out of the registry before off the disk: persist only writes a job
+        # it still finds registered, so from here on no persist can put the
+        # entry back once delete_on_disk has taken it out.
+        job = cls.jobs.pop(uid, None)
         cls.delete_on_disk(uid)
 
-        job = cls.jobs.pop(uid, None)
         if job is None:
             return
 
@@ -451,13 +462,25 @@ class JobManager:
 
     @classmethod
     def persist(cls, uid):
+        jobfile = cls.storage
         try:
-            jobfile = cls.storage
-            djobs = cls.loadjson(jobfile)
-            this_job = cls.jobs.get(uid)
-            djobs[uid] = this_job.to_dict()
-            with open(jobfile, "w") as f:
-                json.dump(djobs, f)
+            with cls.storage_lock:
+                # Looked up under the lock, so a job removed meanwhile is not
+                # written back: remove unregisters it before deleting it on disk.
+                this_job = cls.jobs.get(uid)
+                if this_job is None:
+                    logging.info(f"Job {uid} removed. Not persisting it.")
+                    return
+
+                djobs = cls.loadjson(jobfile)
+                # Drop any entry filed under another key for this same job first,
+                # or the file ends up holding it twice and the stale copy outlives
+                # a later Cancel/Delete.
+                for key in cls._entries_for(djobs, uid):
+                    djobs.pop(key)
+                djobs[uid] = this_job.to_dict()
+                with open(jobfile, "w") as f:
+                    json.dump(djobs, f)
         except json.JSONDecodeError as je:
             logging.error(f"Error decoding jobfile: File '{jobfile}' has an invalid JSON format. Details: {repr(je)}")
         except Exception as e:
@@ -640,10 +663,17 @@ class JobManager:
     def load_jobs(cls):
         try:
             jobfile = cls.storage
-            djobs = cls.loadjson(jobfile)
+            with cls.storage_lock:
+                djobs = cls.loadjson(jobfile)
             for uid, djob in djobs.items():
                 try:
                     job = JobExecutor.fromJson(djob)
+                    if job.uid != uid:
+                        # The job is managed under its own uid, so this is the
+                        # one delete_on_disk and persist are handed later.
+                        logging.warning(
+                            f"Job filed under key {uid} in {jobfile} has uid {job.uid}. Managing it as {job.uid}."
+                        )
                     cls.manage(job)
                 except Exception:
                     # Per entry, not per file: fromJson indexes its keys hard
