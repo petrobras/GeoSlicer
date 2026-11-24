@@ -500,9 +500,9 @@ class PoreNetworkExtractorWidget(LTracePluginWidget):
         else:
             eval_string += " Values are int type interpreted as porosity percentage between 0 and 100."
         if vrange[1] > 100:
-            eval_string += f" There are numbers over 100 detected ({vrange[1]}), intepreted as 100 porosity."
+            eval_string += f" There are numbers over 100 detected ({vrange[1]}), interpreted as 100 porosity."
         if vrange[0] < 0:
-            eval_string += f" There are negative numbers detected ({vrange[0]}), intepreted as 0 porosity."
+            eval_string += f" There are negative numbers detected ({vrange[0]}), interpreted as 0 porosity."
         return eval_string, WARNING_STYLE
 
     def isValidPoreNode(self, node):
