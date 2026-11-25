@@ -312,25 +312,7 @@ class OneResultSlurmHandler(SlurmJobStatusMixin):
                     )
                     return  # EXIT
 
-                # TODO change condition to subprocess is a spawner check
-                if self.simulator == "krel":
-                    results = self.subprocess_results(self.local_dir / uid / self.simulator)
-                else:
-                    job = caller.jobs[uid]
-                    sim_info = job.details
-                    results = []
-                    for result_location in sim_info["final_results"]:
-                        remote_path = Path(result_location)
-                        target = truncate_relative_path_on(uid, remote_path)
-                        local_file = self.local_dir / uid / target
-                        results.append(local_file)
-
-                self.results = []
-                seen = set([])
-                for r in results:
-                    if r not in seen:
-                        self.results.append(r)
-                        seen.add(r)
+                self.results = self._resolve_results(caller, uid)
 
                 if self.confirm_results(strict=self.is_strict):
                     """job finished and got out of queue"""
@@ -342,6 +324,7 @@ class OneResultSlurmHandler(SlurmJobStatusMixin):
                         end_time=datetime.now().timestamp(),
                         traceback=slurm_out,
                     )
+                    caller.persist(uid)
                 else:
                     caller.set_state(
                         uid, "FINISHING", 90, message="Finishing Execution. Waiting for results.", traceback=slurm_out
@@ -393,7 +376,39 @@ class OneResultSlurmHandler(SlurmJobStatusMixin):
             if local_path.exists():
                 shutil.rmtree(local_path, ignore_errors=True)
 
+    def _resolve_results(self, caller: JobManager, uid: str) -> list[Path]:
+        """Where this job's results are on this machine, in order and without duplicates.
+
+        Built only from what survives a restart, the job's persisted details and
+        the files under local_dir, so a handler rebuilt from disk gets the same
+        list the one that watched the job finish had.
+
+        Raises when that information is missing (no krel workdir, no
+        final_results) rather than returning []: confirm_results() accepts an
+        empty list, and the job would complete with nothing to collect.
+        """
+        # TODO change condition to subprocess is a spawner check
+        if self.simulator == "krel":
+            results = self.subprocess_results(self.local_dir / uid / self.simulator)
+        else:
+            job = caller.jobs[uid]
+            results = []
+            for result_location in job.details["final_results"]:
+                target = truncate_relative_path_on(uid, Path(result_location))
+                results.append(self.local_dir / uid / target)
+
+        return list(dict.fromkeys(results))
+
     def collect(self, caller: JobManager, uid: str, client: Any = None):
+        # The list lives only on this handler, and persist() saves the job, not
+        # the handler: after a restart the loader rebuilds it with no results.
+        # Rebuild them from the persisted details instead of collecting nothing.
+        if not self.results:
+            try:
+                self.results = self._resolve_results(caller, uid)
+            except Exception as e:
+                logging.error(f"Could not locate results of job {uid}: {repr(e)}")
+
         # TODO use job.details instead of this partial sim_info below
         sim_info = {
             "simulator": self.simulator,
