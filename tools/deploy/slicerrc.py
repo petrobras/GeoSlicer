@@ -34,6 +34,9 @@ from commons.slicer_utils import slicer_is_in_developer_mode, getResourcePath
 from commons.slicer import helpers
 from commons.utils.custom_event_filter import CustomEventFilter
 
+# This import is necessary to make the custom keyring available in the keyring module
+from commons.utils import custom_keyring  # noqa: F401
+
 DEBUG = False
 
 if DEBUG:
@@ -47,8 +50,6 @@ if DEBUG:
 
     gc.set_debug(gc.DEBUG_STATS | gc.DEBUG_COLLECTABLE)
 
-
-# This import is necessary to make the custom keyring available in the keyring module
 
 # This line solve some problems with Geoslicer Restart when mmengine in installed
 # because of a dependence on opencv, instead of opencv-headless, currently used in
