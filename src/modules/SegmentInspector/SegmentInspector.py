@@ -414,9 +414,17 @@ class SegmentInspectorWidget(LTracePluginWidget, VTKObservationMixin):
 
             params = self._collectParams()
 
+            segments = modeWidget.getSelectedSegments()
+            if segmentationNode.IsA("vtkMRMLLabelMapVolumeNode"):
+                # The list hides the background, so row i is the i-th label from 1
+                # up. Everything downstream takes a labelmap's segments as label
+                # values: convert, as MicrotomRemote does.
+                labels = sorted(v for v in helpers.segmentProportionFromLabelMap(segmentationNode) if v != "total")
+                segments = [labels[i] for i in segments]
+
             cli = self.logic.runSelectedMethod(
                 segmentationNode,
-                segments=modeWidget.getSelectedSegments(),
+                segments=segments,
                 outputPrefix=prefix,
                 params=params,
                 products=products,

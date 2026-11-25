@@ -109,7 +109,6 @@ class ImageLogPSDGenerationWidget(LTracePluginWidget):
 
         self.inputSelector = widgets.SingleShotInputWidget(dimensionsUnits={"px": True, "mm": True})
         self.inputSelector.objectName = "Single Shot Input"
-        self.inputSelector.segmentListWidget.setHideBackground(True)
         self.inputSelector.formLayout.setContentsMargins(6, 6, 6, 0)
         self.inputSelector.onMainSelectedSignal.connect(self._onInputSelected)
         self.inputSelector.onReferenceSelectedSignal.connect(self._onReferenceSelected)
