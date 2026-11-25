@@ -50,7 +50,10 @@ Write-Host "Syncing and layering Git hooks..." -ForegroundColor Cyan
 git config --unset core.hooksPath 2>$null
 
 # Remove existing hooks
-Remove-Item -Path .git\hooks\* -Force -Recurse
+$hooksDir = git rev-parse --git-path hooks
+if (Test-Path $hooksDir) {
+    Remove-Item -Path (Join-Path $hooksDir '*') -Force -Recurse
+}
 
 # Force Git LFS to write its hooks locally first
 if (Get-Command "git-lfs" -ErrorAction SilentlyContinue) {
