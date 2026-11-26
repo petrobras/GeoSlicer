@@ -426,7 +426,7 @@ class OneResultSlurmHandler(SlurmJobStatusMixin):
         done = []
         for local_file in self.results:
             done.append(local_file.exists())
-            print(local_file, done[-1])
+            logging.debug(f"{local_file} exists: {done[-1]}")
 
         return all(done) if strict else any(done)
 

@@ -6,7 +6,12 @@ import datetime
 import logging
 
 from commons.remote import errors
-from commons.remote.constants import JOB_STATE_NOTCONNECTED, JOB_STATE_PENDING, JOB_TERMINAL_STATES
+from commons.remote.constants import (
+    JOB_EVENT_CANCEL,
+    JOB_STATE_NOTCONNECTED,
+    JOB_STATE_PENDING,
+    JOB_TERMINAL_STATES,
+)
 from commons.remote.hosts.base import Host
 from commons.remote.hosts import PROTOCOL_HANDLERS
 
@@ -128,6 +133,7 @@ class JobExecutor:
                 "[INFO] Disconnected",
                 "Disconnected by the user. Use 'Reconnect' to resume.",
             )
+            self._refuse_cancel(event, e)
             return
         except errors.MissingCredentialsError as e:
             # Permanent failure: no stored credential to use. Flag NOT CONNECTED
@@ -140,6 +146,7 @@ class JobExecutor:
                 "[ERROR] Credentials required",
                 "No saved credentials. Please reconnect manually.",
             )
+            self._refuse_cancel(event, e)
             return
         except errors.HostNotFoundError as e:
             # Permanent failure: the host address could not be resolved.
@@ -150,6 +157,7 @@ class JobExecutor:
                 "[ERROR] Host not found",
                 "Host address could not be resolved. Please reconnect manually.",
             )
+            self._refuse_cancel(event, e)
             return
         except (errors.AuthException, errors.BadHostKeyException) as e:
             # Permanent failure: rejected/invalid credential or a changed host
@@ -161,18 +169,34 @@ class JobExecutor:
             else:
                 reason = "Password required, please reconnect manually."
             self.flag_not_connected(tasker, "[ERROR] Authentication failed", reason)
+            self._refuse_cancel(event, e)
             return
         except errors.SSHException as e:
             # Transient connectivity failure over a resolvable host: fall through
             # to deliver the event with client=None so the handler's reconnect
             # backoff retries.
             logging.warning(f"SSH connection failed when sending event {event} to job {self.uid}. Cause: {repr(e)}")
+            self._refuse_cancel(event, e)
         except Exception as e:
             logging.error(f"Connection failed when sending event {event} to job {self.uid}. Cause: {repr(e)}")
+            self._refuse_cancel(event, e)
 
         self._deliver(event, tasker, client, **kwargs)
 
-    def _deliver(self, event, tasker, client, **kwargs):
+    @staticmethod
+    def _refuse_cancel(event: str, error: Exception) -> None:
+        """Fail a CANCEL that could not connect, where whoever asked for it can see it.
+
+        Every other event may stop quietly or go on without a client: polling
+        has a backoff, and a manual 'Reconnect' resumes it. A cancel has
+        neither. Returning used to resolve the request as done, so the Job
+        Monitor reported nothing while the job kept running on the cluster and
+        stayed listed. Raised after the job is flagged, as for any event.
+        """
+        if event == JOB_EVENT_CANCEL:
+            raise error
+
+    def _deliver(self, event: str, tasker: object, client: Any, **kwargs) -> None:
         try:
             self.task_handler(tasker, self.uid, event, client=client, **kwargs)
         except Exception as e:

@@ -19,6 +19,7 @@ from modules.JobMonitor.JobMonitor import (
     JobSearchQuery,
     _drainPendingUpdates,
     _listener,
+    connect_hosts_of,
     partition_by_cancellable,
     should_allow_cancel,
     should_allow_forget,
@@ -43,6 +44,9 @@ class MockHost:
     name: str
     address: str = ""
     protocol: str = ""
+
+    def get_key(self):
+        return f"{self.name}@{self.address}"
 
 
 @dataclass
@@ -260,41 +264,29 @@ class TestJobSearchQueryMatches(unittest.TestCase):
 
 
 class TestShouldAllowCancel(unittest.TestCase):
-    def test_running_and_connected(self):
-        self.assertTrue(should_allow_cancel(JOB_STATE_RUNNING, True))
+    """Only the state decides: Cancel/Delete connects to the host itself."""
 
-    def test_completed_and_connected(self):
-        self.assertTrue(should_allow_cancel(JOB_STATE_COMPLETED, True))
+    def test_states_that_mirror_a_remote_job_can_be_cancelled(self):
+        for status in (
+            JOB_STATE_RUNNING,
+            JOB_STATE_COMPLETED,
+            JOB_STATE_DEPLOYING,
+            JOB_STATE_PENDING,
+            JOB_STATE_FAILED,
+            JOB_STATE_CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self.assertTrue(should_allow_cancel(status))
 
-    def test_deploying_and_connected(self):
-        self.assertTrue(should_allow_cancel(JOB_STATE_DEPLOYING, True))
+    def test_not_connected_can_be_cancelled(self):
+        # The connection failed, the job's ids are still known: connecting is
+        # now part of Cancel/Delete, so this is no reason to refuse it.
+        self.assertTrue(should_allow_cancel(JOB_STATE_NOTCONNECTED))
 
-    def test_pending_and_connected(self):
-        self.assertTrue(should_allow_cancel(JOB_STATE_PENDING, True))
-
-    def test_failed_and_connected(self):
-        self.assertTrue(should_allow_cancel(JOB_STATE_FAILED, True))
-
-    def test_cancelled_and_connected(self):
-        self.assertTrue(should_allow_cancel(JOB_STATE_CANCELLED, True))
-
-    def test_idle_and_connected(self):
-        self.assertFalse(should_allow_cancel(JOB_STATE_IDLE, True))
-
-    def test_not_connected_and_connected(self):
-        self.assertFalse(should_allow_cancel(JOB_STATE_NOTCONNECTED, True))
-
-    def test_ghost_and_connected(self):
-        self.assertFalse(should_allow_cancel("GHOST", True))
-
-    def test_running_and_disconnected(self):
-        self.assertFalse(should_allow_cancel(JOB_STATE_RUNNING, False))
-
-    def test_idle_and_disconnected(self):
-        self.assertFalse(should_allow_cancel(JOB_STATE_IDLE, False))
-
-    def test_pending_and_disconnected(self):
-        self.assertFalse(should_allow_cancel(JOB_STATE_PENDING, False))
+    def test_states_that_lost_the_remote_job_cannot_be_cancelled(self):
+        for status in (JOB_STATE_IDLE, JOB_STATE_GHOST):
+            with self.subTest(status=status):
+                self.assertFalse(should_allow_cancel(status))
 
 
 class TestShouldAllowForget(unittest.TestCase):
@@ -322,15 +314,16 @@ class TestShouldAllowForget(unittest.TestCase):
         self.assertTrue(should_allow_forget(JOB_STATE_IDLE, True))
 
     def test_failed_on_unreachable_host_can_be_forgotten(self):
-        # A FAILED job never polls, so nothing ever opens a connection for it:
-        # without the local removal it stayed in the list forever.
-        self.assertFalse(should_allow_cancel(JOB_STATE_FAILED, False))
+        # A FAILED job never polls, so nothing ever opens a connection for it.
+        # Cancel/Delete is offered (it connects first), and the local removal
+        # stays for a host that cannot be reached at all.
+        self.assertTrue(should_allow_cancel(JOB_STATE_FAILED))
         self.assertTrue(should_allow_forget(JOB_STATE_FAILED, False))
 
     def test_running_on_connected_host_offers_both_ways_out(self):
         # Cancel/Delete is the one that frees the cluster, and the menu says so;
         # Unlink stays available but is worded as the last resort.
-        self.assertTrue(should_allow_cancel(JOB_STATE_RUNNING, True))
+        self.assertTrue(should_allow_cancel(JOB_STATE_RUNNING))
         self.assertTrue(should_allow_forget(JOB_STATE_RUNNING, True))
 
 
@@ -415,61 +408,106 @@ class TestJobUpdateBuffer(unittest.TestCase):
 
 
 class TestPartitionByCancellable(unittest.TestCase):
-    """Which of the visible jobs the bulk Cancel/Delete may actually touch."""
+    """Which of the visible jobs the bulk Cancel/Delete may touch, by state."""
 
-    @staticmethod
-    def connected(_host):
-        return True
+    def test_jobs_that_mirror_a_remote_job_are_deletable(self):
+        jobs = [
+            make_job(uid="a", status=JOB_STATE_RUNNING),
+            make_job(uid="b", status=JOB_STATE_COMPLETED),
+            make_job(uid="c", status=JOB_STATE_NOTCONNECTED),
+        ]
 
-    @staticmethod
-    def disconnected(_host):
-        return False
+        deletable, blocked = partition_by_cancellable(jobs)
 
-    def test_running_jobs_on_a_connected_host_are_deletable(self):
-        jobs = [make_job(uid="a", status=JOB_STATE_RUNNING), make_job(uid="b", status=JOB_STATE_COMPLETED)]
-
-        deletable, blocked = partition_by_cancellable(jobs, self.connected)
-
-        self.assertEqual([job.uid for job in deletable], ["a", "b"])
+        self.assertEqual([job.uid for job in deletable], ["a", "b", "c"])
         self.assertEqual(blocked, [])
 
-    def test_an_unreachable_host_blocks_everything(self):
-        # Cancel/Delete is a remote operation; without a connection there is
-        # nothing it can do, so those rows are left listed rather than removed.
-        jobs = [make_job(uid="a", status=JOB_STATE_RUNNING), make_job(uid="b", status=JOB_STATE_COMPLETED)]
-
-        deletable, blocked = partition_by_cancellable(jobs, self.disconnected)
-
-        self.assertEqual(deletable, [])
-        self.assertEqual([job.uid for job in blocked], ["a", "b"])
-
-    def test_states_that_no_longer_mirror_the_cluster_are_blocked(self):
+    def test_states_that_lost_the_remote_job_are_blocked(self):
         jobs = [
             make_job(uid="running", status=JOB_STATE_RUNNING),
             make_job(uid="idle", status=JOB_STATE_IDLE),
             make_job(uid="ghost", status=JOB_STATE_GHOST),
-            make_job(uid="lost", status=JOB_STATE_NOTCONNECTED),
         ]
 
-        deletable, blocked = partition_by_cancellable(jobs, self.connected)
+        deletable, blocked = partition_by_cancellable(jobs)
 
         self.assertEqual([job.uid for job in deletable], ["running"])
-        self.assertEqual([job.uid for job in blocked], ["idle", "ghost", "lost"])
+        self.assertEqual([job.uid for job in blocked], ["idle", "ghost"])
 
     def test_the_partition_agrees_with_the_per_row_menu(self):
         # The bulk action must never offer to do something a single row would
         # have refused, or the two would disagree in front of the user.
         jobs = [make_job(uid=status, status=status) for status in ALL_STATES]
 
-        for connected in (True, False):
-            with self.subTest(connected=connected):
-                deletable, blocked = partition_by_cancellable(jobs, lambda _host: connected)
+        deletable, blocked = partition_by_cancellable(jobs)
 
-                self.assertEqual(
-                    [job.uid for job in deletable],
-                    [status for status in ALL_STATES if should_allow_cancel(status, connected)],
-                )
-                self.assertEqual(len(deletable) + len(blocked), len(jobs))
+        self.assertEqual([job.uid for job in deletable], [s for s in ALL_STATES if should_allow_cancel(s)])
+        self.assertEqual(len(deletable) + len(blocked), len(jobs))
 
     def test_an_empty_list_partitions_into_nothing(self):
-        self.assertEqual(partition_by_cancellable([], self.connected), ([], []))
+        self.assertEqual(partition_by_cancellable([]), ([], []))
+
+
+class TestConnectHostsOf(unittest.TestCase):
+    """Cancel/Delete connects the hosts it needs before cancelling, once per host."""
+
+    def setUp(self):
+        self.asked = []
+
+    def connectAnswering(self, answers):
+        def connect(host):
+            self.asked.append(host.name)
+            return answers[host.name]
+
+        return connect
+
+    def test_connected_hosts_are_not_asked(self):
+        jobs = [make_job(uid="a", host_name="atena"), make_job(uid="b", host_name="atena")]
+
+        reachable, unreachable = connect_hosts_of(jobs, lambda _host: True, self.connectAnswering({}))
+
+        self.assertEqual([job.uid for job in reachable], ["a", "b"])
+        self.assertEqual(unreachable, [])
+        self.assertEqual(self.asked, [])
+
+    def test_a_host_is_asked_once_however_many_of_its_jobs_are_cancelled(self):
+        jobs = [make_job(uid=uid, host_name="atena") for uid in ("a", "b", "c")]
+
+        reachable, _ = connect_hosts_of(jobs, lambda _host: False, self.connectAnswering({"atena": True}))
+
+        self.assertEqual(self.asked, ["atena"])
+        self.assertEqual([job.uid for job in reachable], ["a", "b", "c"])
+
+    def test_jobs_of_a_host_left_unconnected_are_not_cancelled(self):
+        jobs = [
+            make_job(uid="a", host_name="atena"),
+            make_job(uid="b", host_name="hpc"),
+            make_job(uid="c", host_name="atena"),
+        ]
+
+        reachable, unreachable = connect_hosts_of(
+            jobs, lambda _host: False, self.connectAnswering({"atena": True, "hpc": False})
+        )
+
+        self.assertEqual([job.uid for job in reachable], ["a", "c"])
+        self.assertEqual([job.uid for job in unreachable], ["b"])
+        self.assertEqual(self.asked, ["atena", "hpc"])
+
+    def test_only_the_hosts_not_connected_are_asked(self):
+        jobs = [make_job(uid="a", host_name="atena"), make_job(uid="b", host_name="hpc")]
+
+        reachable, _ = connect_hosts_of(jobs, lambda host: host.name == "atena", self.connectAnswering({"hpc": True}))
+
+        self.assertEqual(self.asked, ["hpc"])
+        self.assertEqual([job.uid for job in reachable], ["a", "b"])
+
+    def test_hosts_are_told_apart_by_key_not_by_name(self):
+        # Two accounts may share a display name; the connection is per key.
+        jobs = [
+            make_job(uid="a", host_name="atena", address="10.0.0.1"),
+            make_job(uid="b", host_name="atena", address="10.0.0.2"),
+        ]
+
+        connect_hosts_of(jobs, lambda _host: False, self.connectAnswering({"atena": True}))
+
+        self.assertEqual(self.asked, ["atena", "atena"])

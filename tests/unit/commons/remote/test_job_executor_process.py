@@ -6,6 +6,7 @@ import pytest
 from commons.remote import errors
 from commons.remote.connections import JobExecutor
 from commons.remote.constants import (
+    JOB_EVENT_CANCEL,
     JOB_EVENT_COLLECT,
     JOB_EVENT_PROGRESS,
     JOB_STATE_CANCELLED,
@@ -115,6 +116,57 @@ def test_connection_failure_still_flags_an_unfinished_job(job):
 
     args, kwargs = tasker.set_state.call_args
     assert kwargs["status"] == JOB_STATE_NOTCONNECTED
+
+
+CONNECTION_FAILURES = [
+    errors.MissingCredentialsError(ValueError("no password"), "cluster"),
+    errors.HostNotFoundError(Exception("dns"), "cluster"),
+    errors.AuthException(ValueError("bad password"), "cluster"),
+    errors.UserDisconnectedError(RuntimeError("disconnected"), "cluster"),
+    errors.SSHException(Exception("no route to host"), "cluster"),
+    OSError("network is unreachable"),
+]
+
+
+@pytest.mark.parametrize("failure", CONNECTION_FAILURES, ids=lambda e: type(e).__name__)
+def test_a_cancel_that_cannot_connect_fails_where_its_caller_sees_it(job, failure):
+    """A CANCEL has no backoff and no Reconnect to resume it. Returning quietly
+    resolved the Job Monitor's request as done: nothing was reported, the job
+    kept running on the cluster, and its row stayed listed."""
+    pool = MagicMock()
+    pool.connect.side_effect = failure
+    tasker = MagicMock()
+
+    with pytest.raises(type(failure)):
+        job.process(JOB_EVENT_CANCEL, tasker, pool)
+
+    # Never handed to the handler without a client: its cleanup would treat
+    # the missing connection as a cluster that refused the scancel.
+    job.task_handler.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", CONNECTION_FAILURES[:4], ids=lambda e: type(e).__name__)
+def test_a_cancel_that_cannot_connect_still_flags_the_job(job, failure):
+    """Raising does not skip the usual bookkeeping: Details still says why."""
+    pool = MagicMock()
+    pool.connect.side_effect = failure
+    tasker = MagicMock()
+
+    with pytest.raises(type(failure)):
+        job.process(JOB_EVENT_CANCEL, tasker, pool)
+
+    args, kwargs = tasker.set_state.call_args
+    assert kwargs["status"] == JOB_STATE_NOTCONNECTED
+    assert kwargs["traceback"]
+
+
+def test_a_connected_cancel_reaches_the_handler(job):
+    pool = MagicMock()
+    tasker = MagicMock()
+
+    job.process(JOB_EVENT_CANCEL, tasker, pool)
+
+    job.task_handler.assert_called_once_with(tasker, UID, JOB_EVENT_CANCEL, client=pool.connect.return_value)
 
 
 def test_user_disconnect_parks_the_job_and_stops_the_polling_chain(job):

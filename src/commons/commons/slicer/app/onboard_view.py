@@ -214,7 +214,7 @@ def getEnvironmentForPath(path: str) -> Optional[str]:
     return mapping.get(normalized) or mapping.get(path)
 
 
-def environmentForProject(path) -> Optional[str]:
+def environmentForProject(path: str | Path) -> Optional[str]:
     """The environment a loaded project belongs to, or None when it cannot be told.
 
     The one recorded for its path when the project was last used, otherwise
