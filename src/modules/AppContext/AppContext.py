@@ -11,8 +11,13 @@ from commons.slicer.app import updateWindowTitle, getApplicationVersion, parseAp
 from commons.slicer.app.custom_3dview import customize_3d_view
 from commons.slicer.app.custom_colormaps import customize_color_maps
 from commons.slicer.app.drawer import ExpandDataDrawer
-from commons.slicer.app.onboard import loadEnvironmentByName
-from commons.slicer.app.onboard_view import OnboardLayout, showOnboardView
+from commons.slicer.app.onboard import getLastEnvironment, loadEnvironmentByName
+from commons.slicer.app.onboard_view import (
+    OnboardLayout,
+    environmentForProject,
+    recordEnvironmentForPath,
+    showOnboardView,
+)
 from commons.slicer.application_observables import ApplicationObservables
 from commons.slicer.custom_main_window_event_filter import CustomizerEventFilter
 from commons.slicer.debounce_caller import DebounceCaller
@@ -310,8 +315,16 @@ class ProjectEventsLogic:
             fileDialog.deleteLater()
 
     def __loadScenePath(self, projectFilePath: Path) -> bool:
+        # Asked before loading: the unsaved-changes prompt and the load itself
+        # must not decide whether the onboarding still has a step to take.
+        onboardingShown = OnboardLayout.isActive()
+
         if projectFilePath == Path(slicer.mrmlScene.GetURL()):
-            self.__dismissOnboarding()
+            # Already open. Only the onboarding still has a step to take: the
+            # user may have switched environments by hand since, and reopening
+            # the project must not undo that.
+            if onboardingShown:
+                self.__enterProjectEnvironment(projectFilePath, onboardingShown)
             return True
         if not self.onCloseScene():
             # The user backed out of the unsaved-changes prompt: nothing was
@@ -322,16 +335,53 @@ class ProjectEventsLogic:
             slicer.util.errorDisplay(errorMessage)
             return False
         self.setupRecentlyLoadedMenu()
-        self.__dismissOnboarding()
+        self.__enterProjectEnvironment(projectFilePath, onboardingShown)
         return True
 
     @staticmethod
-    def __dismissOnboarding() -> None:
-        """Close the onboarding overlay once a project has been opened."""
+    def __enterProjectEnvironment(projectFilePath: Path, onboardingShown: bool) -> None:
+        """Put the user in the loaded project's environment, whichever way it was opened.
+
+        File > Load Scene, File > Recent and the onboarding's own buttons all
+        load through here, so they all take the same step:
+
+        - with the onboarding on screen, it moves on: into the project's
+          environment, or to the data-type picker when that cannot be told;
+        - otherwise, when the project belongs to another environment, the user
+          is asked whether to switch to it (no question when none is in use
+          yet). A project whose environment cannot be told keeps the current
+          one, or gets the picker when there is none yet.
+        """
         try:
-            OnboardLayout.hide()
+            if onboardingShown:
+                OnboardLayout.onProjectLoaded(projectFilePath)
+                return
+
+            toolbar = slicer.util.mainWindow().findChild(qt.QToolBar, "ModuleToolBar")
+            environment = environmentForProject(projectFilePath)
+            current = getLastEnvironment()
+
+            if environment is None:
+                if current is None:
+                    OnboardLayout.showOnlyDataTypes(toolbar)
+                return
+            if current is not None:
+                if current.displayName == environment:
+                    return
+                # The user chose the environment they are in: leaving it is
+                # theirs to decide, not something a load does behind their back.
+                if not slicer.util.confirmYesNoDisplay(
+                    f"This project belongs to the '{environment}' environment, but you are working in "
+                    f"'{current.displayName}'.\n\nSwitch to the '{environment}' environment?",
+                    windowTitle="Switch environment",
+                ):
+                    return
+
+            recordEnvironmentForPath(str(projectFilePath), environment)
+            loadEnvironmentByName(toolbar, environment)
         except Exception as error:  # pragma: no cover - never block a load
-            logging.debug(f"Could not dismiss the onboarding view: {error}")
+            logging.error(f"Could not enter the environment of {projectFilePath}: {error}")
+            OnboardLayout.hide()
 
     def saveScene(self):
         """Save current scene/project
@@ -473,15 +523,8 @@ class ProjectEventsLogic:
         if not fileName:
             return
 
-        if Path(fileName) == Path(slicer.mrmlScene.GetURL()):
-            return
-
-        if not self.onCloseScene():
-            return
-
-        status, errorMessage = self.__projectManager.load(fileName)
-        if not status:
-            slicer.util.errorDisplay(errorMessage)
+        # Same load as File > Load Scene, onboarding step included.
+        self.loadScene(fileName)
         self.setupRecentlyLoadedMenu()
 
     def setupRecentlyLoadedMenu(self, *args, **kwargs) -> None:

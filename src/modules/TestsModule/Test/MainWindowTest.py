@@ -8,6 +8,8 @@ import tempfile
 
 from commons.constants import SaveStatus
 from commons.slicer import helpers
+from commons.slicer.app.onboard import getLastEnvironment
+from commons.slicer.app.onboard_view import OnboardLayout, recordEnvironmentForPath
 from commons.slicer_utils import LTracePluginTest
 from commons.slicer.tests.utils import (
     close_project,
@@ -527,6 +529,132 @@ class MainWindowTest(LTracePluginTest):
 
         assert slicer.util.mainWindow().windowModified is False
         assert slicer.mrmlScene.GetURL() == projectFilePath.as_posix()
+
+    def _saveCloseAndShowOnboarding(self, show: bool = True) -> Path:
+        """Save a project, close it, and leave the onboarding open (or closed), as at startup."""
+        self.test_save_new_project()
+        close_project()
+
+        projectFilePath = self.tempDirectory / "project" / "project.mrml"
+        assert projectFilePath.exists() and projectFilePath.is_file()
+
+        if show:
+            OnboardLayout.show(toolbar=slicer.util.mainWindow().findChild("QToolBar", "ModuleToolBar"))
+        else:
+            OnboardLayout.hide()
+        process_events()
+        assert OnboardLayout.isActive() is show
+        return projectFilePath
+
+    def _assertOpeningEntersEnvironment(self, openProject) -> None:
+        """With the onboarding open, opening a project whose environment is known
+        loads it, closes the onboarding and enters that environment."""
+        projectFilePath = self._saveCloseAndShowOnboarding()
+        recordEnvironmentForPath(projectFilePath.as_posix(), "Volumes")
+
+        try:
+            with helpers.WatchSignal(signal=slicer.mrmlScene.EndImportEvent, timeout_ms=10000):
+                openProject(projectFilePath)
+            process_events()
+
+            assert slicer.mrmlScene.GetURL() == projectFilePath.as_posix()
+            assert not OnboardLayout.isActive(), "The onboarding should close once the project is open"
+            assert getLastEnvironment().displayName == "Volumes"
+        finally:
+            OnboardLayout.hide()
+
+    def _assertOpeningShowsPicker(self, openProject) -> None:
+        """With the onboarding open, opening a project whose environment cannot be
+        told loads it and moves the onboarding on to its data-type picker."""
+        projectFilePath = self._saveCloseAndShowOnboarding()
+
+        try:
+            # Nothing recorded for the path, and a table-only project gives detection nothing to go on.
+            with patch("commons.slicer.app.onboard_view.getEnvironmentForPath", return_value=None):
+                with helpers.WatchSignal(signal=slicer.mrmlScene.EndImportEvent, timeout_ms=10000):
+                    openProject(projectFilePath)
+            process_events()
+
+            assert slicer.mrmlScene.GetURL() == projectFilePath.as_posix()
+            assert OnboardLayout.isActive(), "The onboarding should stay to let the user pick a data type"
+            assert OnboardLayout._container._OnboardWidget__pickerMode, "The onboarding should be at its picker step"
+        finally:
+            OnboardLayout.hide()
+
+    @staticmethod
+    def _openWithLoadScene(projectFilePath: Path) -> None:
+        with mockFileDialog(selectedFiles=[projectFilePath.as_posix()]):
+            _useLoadAction()
+
+    def test_load_recent_project_from_onboarding_enters_its_environment(self) -> None:
+        self._assertOpeningEntersEnvironment(_useRecentAction)
+
+    def test_load_recent_project_from_onboarding_without_environment_shows_picker(self) -> None:
+        self._assertOpeningShowsPicker(_useRecentAction)
+
+    def test_load_scene_from_onboarding_enters_its_environment(self) -> None:
+        self._assertOpeningEntersEnvironment(self._openWithLoadScene)
+
+    def test_load_scene_from_onboarding_without_environment_shows_picker(self) -> None:
+        self._assertOpeningShowsPicker(self._openWithLoadScene)
+
+    def _saveCloseInEnvironment(self, environment: str) -> Path:
+        """Save a project, close it, and keep working in ``environment`` with the onboarding closed."""
+        loadEnvironmentByName(environment)
+        process_events()
+        projectFilePath = self._saveCloseAndShowOnboarding(show=False)
+        assert getLastEnvironment().displayName == environment
+        return projectFilePath
+
+    def _openFromThinSection(self, projectEnvironment, openProject=_useRecentAction, answer=True) -> MagicMock:
+        """Working in Thin Section, open a project of ``projectEnvironment`` (None: unknown),
+        answering ``answer`` if asked to switch. Returns the mocked question."""
+        projectFilePath = self._saveCloseInEnvironment("Thin Section")
+
+        # What the project was last used in. Saving above stamped it with Thin Section.
+        with (
+            patch("commons.slicer.app.onboard_view.getEnvironmentForPath", return_value=projectEnvironment),
+            patch.object(slicer.util, "confirmYesNoDisplay", return_value=answer) as confirm,
+        ):
+            with helpers.WatchSignal(signal=slicer.mrmlScene.EndImportEvent, timeout_ms=10000):
+                openProject(projectFilePath)
+        process_events()
+
+        assert slicer.mrmlScene.GetURL() == projectFilePath.as_posix()
+        assert not OnboardLayout.isActive()
+        return confirm
+
+    def test_load_scene_of_another_environment_asks_and_switches(self) -> None:
+        confirm = self._openFromThinSection("Volumes", openProject=self._openWithLoadScene)
+
+        confirm.assert_called_once()
+        assert getLastEnvironment().displayName == "Volumes"
+
+    def test_load_recent_project_of_another_environment_asks_and_switches(self) -> None:
+        confirm = self._openFromThinSection("Volumes")
+
+        confirm.assert_called_once()
+        assert getLastEnvironment().displayName == "Volumes"
+
+    def test_load_project_of_another_environment_declined_keeps_the_current_one(self) -> None:
+        confirm = self._openFromThinSection("Volumes", answer=False)
+
+        confirm.assert_called_once()
+        assert getLastEnvironment().displayName == "Thin Section"
+
+    def test_load_project_of_the_same_environment_does_not_ask(self) -> None:
+        confirm = self._openFromThinSection("Thin Section")
+
+        confirm.assert_not_called()
+        assert getLastEnvironment().displayName == "Thin Section"
+
+    def test_load_project_of_unknown_environment_keeps_the_current_one(self) -> None:
+        """Nothing tells the project's environment (and a table-only project gives detection
+        nothing to go on): stay where the user is, no question, no picker."""
+        confirm = self._openFromThinSection(None)
+
+        confirm.assert_not_called()
+        assert getLastEnvironment().displayName == "Thin Section"
 
     def test_load_recent_project_clear_history(self) -> None:
         self.test_save_new_project()
