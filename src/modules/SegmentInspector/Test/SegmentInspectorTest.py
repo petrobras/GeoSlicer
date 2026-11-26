@@ -12,7 +12,7 @@ from commons.slicer.segment_inspector.inspector_files.inspector_report_file impo
 from commons.slicer.segment_inspector.inspector_files.inspector_variables_file import InspectorVariablesFile
 from commons.slicer.node_attributes import NodeEnvironment
 from commons.slicer import widgets
-from commons.slicer.helpers import get_memory_usage
+from commons.slicer.helpers import create_color_table, get_memory_usage
 from unittest.mock import patch
 from commons.slicer.helpers import make_directory_writable
 from commons.slicer.segment_report_navigator import LABELMAP_REPORT_ROLE, REPORT_LABELMAP_ROLE
@@ -43,6 +43,7 @@ from .util_inspector import (
 )
 
 from pathlib import Path
+import numpy as np
 import qt
 import slicer
 import shutil
@@ -239,6 +240,73 @@ class SegmentInspectorTest(LTracePluginTest):
             # Used the apply button's callback directly because otherwise, it won't be blockant and it won't be able
             # to recognize the exception throw,
             self._module_widget._onApplyClicked()
+
+    def _labelmap_with_colors(self, name, colors, color_names, add_background):
+        """A 16^3 labelmap holding every label of its color table, label 0 included."""
+        colorNode = create_color_table(
+            f"{name}_colors", colors=colors, color_names=color_names, add_background=add_background
+        )
+        nLabels = colorNode.GetNumberOfColors()
+        labelmapNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode", name)
+        labelmapNode.CreateDefaultDisplayNodes()
+        array = (np.arange(16**3) % nLabels).reshape(16, 16, 16).astype(np.uint8)
+        slicer.util.updateVolumeFromArray(labelmapNode, array)
+        labelmapNode.GetDisplayNode().SetAndObserveColorNodeID(colorNode.GetID())
+        return labelmapNode
+
+    def _segments_sent_on_apply(self, labelmapNode, check=()):
+        """Select labelmapNode, check the named rows, and return what Apply hands the method."""
+        self._widgets["single_shot_radio_button"].setChecked(True)
+        self._widgets["segmentation_combo_box"].setCurrentNode(labelmapNode)
+        self._widgets["image_segments_combo_box"].setCurrentNode(labelmapNode)
+        self._widgets["methods_combo_box"].setCurrentText(ISLANDS_METHOD_LABEL)
+        process_events()
+
+        if check:
+            select_segment(self._widgets["segment_list"], list(check))
+
+        with (
+            patch.object(self._module_widget, "progressBar"),
+            patch.object(self._module_widget.logic, "runSelectedMethod") as runSelectedMethod,
+        ):
+            self._module_widget._onApplyClicked()
+
+        self.assertTrue(runSelectedMethod.called, "Apply did not reach the method")
+        return runSelectedMethod.call_args.kwargs["segments"]
+
+    def test_single_shot_binary_labelmap_lists_only_its_label_and_partitions_it(self):
+        """A BIN labelmap names its background "Solid" (RawLoader's terminology
+        table). It must not be listed, and the one row left must be label 1."""
+        labelmapNode = self._labelmap_with_colors(
+            "bin_labelmap",
+            colors=[(1.0, 149 / 255, 0.0, 0.0), (0.0, 0.5, 1.0, 1.0)],
+            color_names=["Solid", "Pore"],
+            add_background=False,
+        )
+
+        segments = self._segments_sent_on_apply(labelmapNode)
+
+        segment_list = self._widgets["segment_list"]
+        self.assertEqual([segment_list.item(i).text() for i in range(segment_list.count)], ["Pore"])
+        self.assertEqual(segment_list.item(0).checkState(), qt.Qt.Checked)
+        self.assertEqual(segments, [1])
+
+    def test_single_shot_labelmap_sends_the_checked_label_values(self):
+        """Rows start at label 1 now that the background is hidden: row i is converted to its label."""
+        labelmapNode = self._labelmap_with_colors(
+            "multi_labelmap",
+            colors=[(1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0, 1.0), (0.0, 0.0, 1.0, 1.0)],
+            color_names=["Segment_1", "Segment_2", "Segment_3"],
+            add_background=True,
+        )
+
+        segments = self._segments_sent_on_apply(labelmapNode, check=["Segment_2"])
+
+        segment_list = self._widgets["segment_list"]
+        self.assertEqual(
+            [segment_list.item(i).text() for i in range(segment_list.count)], ["Segment_1", "Segment_2", "Segment_3"]
+        )
+        self.assertEqual(segments, [2])
 
     def test_qemscan_single_shot_watershed_with_qemscan_input_without_soi_region_1(
         self,

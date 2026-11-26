@@ -9,7 +9,7 @@ import pandas as pd
 import slicer
 
 from commons.remote import errors
-from commons.remote.constants import JOB_STATE_NOTCONNECTED
+from commons.remote.constants import JOB_EVENT_COLLECT, JOB_STATE_NOTCONNECTED
 from commons.remote import utils as slurm_utils
 from commons.remote.jobs import JobManager
 from commons.remote.object_transfer import JsonObjectTransfer, VolumeNodeObjectTransfer
@@ -18,6 +18,10 @@ from commons.slicer_utils import dataFrameToTableNode
 
 
 class PoreNetworkKabsREVHandler:
+    # Served from files already on this machine: no connection needed (see
+    # JobExecutor.process). Collect also builds nodes, so it stays on the UI thread.
+    offline_events = frozenset({JOB_EVENT_COLLECT})
+
     PROGRESS_FILTER_PATTERN = re.compile(r"<filter-progress>(0(?:\.\d+)?|1(?:\.0+)?)</filter-progress>")
     JOB_ID_PATTERN = re.compile("job_id = ([a-zA-Z0-9]+)")
 

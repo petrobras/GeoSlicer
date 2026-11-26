@@ -19,6 +19,10 @@ LOCKFILE = "monailabel.lock"
 
 
 class MonaiLabelServerHandler:
+    # Collect only opens the MONAILabel module: no connection needed (see
+    # JobExecutor.process).
+    offline_events = frozenset({JOB_EVENT_COLLECT})
+
     def __init__(self, **kwargs):
         self.node_ip = None
         # Rebound from the host in __call__; the defaults stand in until then.

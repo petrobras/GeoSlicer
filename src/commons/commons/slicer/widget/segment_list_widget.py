@@ -193,6 +193,7 @@ class SegmentListWidget(qt.QListWidget):
     def _updateList(self) -> None:
         """Updates the list of segments based on the current node."""
         checkedIndexes = self.getCheckedIndexes()
+        checkedLabels = self._getCheckedLabelValues()
 
         self.clear()
 
@@ -207,7 +208,11 @@ class SegmentListWidget(qt.QListWidget):
         if node.IsA("vtkMRMLSegmentationNode"):
             self.setDataFromSegmentation(node, checkedIndexes)
         else:
-            self.setDataFromLabelMap(node, checkedIndexes)
+            # Restored by label value, which is what setDataFromLabelMap compares
+            # against. getCheckedIndexes() gives row positions instead, which only
+            # equal label values when label 0 is listed: with the background
+            # hidden, every check mark moved one label down on each rebuild.
+            self.setDataFromLabelMap(node, checkedLabels)
 
     def setDataFromSegmentation(self, node: slicer.vtkMRMLSegmentationNode, checkedIndexes: typing.List[int]) -> None:
         """Populates the list with segments from a vtkMRMLSegmentationNode.
@@ -239,7 +244,8 @@ class SegmentListWidget(qt.QListWidget):
 
         Args:
             node (slicer.vtkMRMLLabelMapVolumeNode): The labelmap node.
-            checkedIndexes (typing.List[int]): List of previously checked item indices to preserve selection.
+            checkedIndexes (typing.List[int]): Label values (not row positions) of the previously checked items,
+                                               to preserve the selection.
         """
         if node is None or not node.GetDisplayNode():
             return
@@ -352,6 +358,14 @@ class SegmentListWidget(qt.QListWidget):
                 checkedIndexes.append(segmentIdx)
 
         return checkedIndexes
+
+    def _getCheckedLabelValues(self) -> typing.List[typing.Any]:
+        """Label values (the data stored on each row) of the checked items, label 0 included."""
+        return [
+            self.item(row).data(qt.Qt.UserRole)
+            for row in range(self.count)
+            if self.item(row).checkState() == qt.Qt.Checked
+        ]
 
     def _getCheckedIndexesFromLabelMap(self, node: slicer.vtkMRMLLabelMapVolumeNode) -> typing.List[int]:
         if self.currentNodeId is None:

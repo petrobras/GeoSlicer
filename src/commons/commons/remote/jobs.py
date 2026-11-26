@@ -41,6 +41,14 @@ class JobManager:
 
     read_lock = Lock()
 
+    # Serializes every read-modify-write of the jobs file. persist runs on the
+    # monitor thread (inside handlers) and delete_on_disk on whichever thread
+    # removes the job (the UI for Unlink); unguarded, a persist that read the
+    # file before a removal wrote it back afterwards, job included, and the
+    # job came back on the next restart. Not read_lock: handlers already hold
+    # that when they call persist or remove, and it is not reentrant.
+    storage_lock = Lock()
+
     # Requests riding the agenda -- see request_connect, request_close and
     # request_cancel. The entry's uid slot carries the request id and the
     # payload waits here, so the agenda keeps its (due, uid, event, epoch)
@@ -91,6 +99,40 @@ class JobManager:
             cls.jobs[job.uid] = mounted
 
         return mounted
+
+    @classmethod
+    def ensure_mounted(cls, job: JobExecutor) -> JobExecutor:
+        """Give a job its task handler if it has none, and never change its state.
+
+        Returns the job to work with, mounted or not.
+
+        For jobs that are not going to be polled, such as finished ones. They
+        still need the handler: Open delivers COLLECT through it, and
+        Cancel/Delete delivers CANCEL, the remote cleanup. Without it both are
+        dropped silently.
+
+        A job that already has a handler is left alone. That handler may carry
+        state built at submission that the loader cannot rebuild from details.
+
+        A failure is recorded and leaves the status alone. Going through
+        resume() would turn the failure into IDLE, so a COMPLETED job would show
+        IDLE for the rest of the session and Open would retry the loader.
+        """
+        if job.task_handler is not None:
+            return job
+
+        try:
+            return cls.mount(job)
+        except Exception:
+            import traceback
+
+            logging.exception(f"Failed to mount job {job.uid}. Open and Cancel/Delete will not reach it.")
+            cls.set_state(
+                job.uid,
+                status=job.status,
+                traceback={"[ERROR] Unable to load job": traceback.format_exc()},
+            )
+            return job
 
     @staticmethod
     def keepWorking():
@@ -399,9 +441,12 @@ class JobManager:
 
     @classmethod
     def remove(cls, uid):
+        # Out of the registry before off the disk: persist only writes a job
+        # it still finds registered, so from here on no persist can put the
+        # entry back once delete_on_disk has taken it out.
+        job = cls.jobs.pop(uid, None)
         cls.delete_on_disk(uid)
 
-        job = cls.jobs.pop(uid, None)
         if job is None:
             return
 
@@ -417,13 +462,25 @@ class JobManager:
 
     @classmethod
     def persist(cls, uid):
+        jobfile = cls.storage
         try:
-            jobfile = cls.storage
-            djobs = cls.loadjson(jobfile)
-            this_job = cls.jobs.get(uid)
-            djobs[uid] = this_job.to_dict()
-            with open(jobfile, "w") as f:
-                json.dump(djobs, f)
+            with cls.storage_lock:
+                # Looked up under the lock, so a job removed meanwhile is not
+                # written back: remove unregisters it before deleting it on disk.
+                this_job = cls.jobs.get(uid)
+                if this_job is None:
+                    logging.info(f"Job {uid} removed. Not persisting it.")
+                    return
+
+                djobs = cls.loadjson(jobfile)
+                # Drop any entry filed under another key for this same job first,
+                # or the file ends up holding it twice and the stale copy outlives
+                # a later Cancel/Delete.
+                for key in cls._entries_for(djobs, uid):
+                    djobs.pop(key)
+                djobs[uid] = this_job.to_dict()
+                with open(jobfile, "w") as f:
+                    json.dump(djobs, f)
         except json.JSONDecodeError as je:
             logging.error(f"Error decoding jobfile: File '{jobfile}' has an invalid JSON format. Details: {repr(je)}")
         except Exception as e:
@@ -515,12 +572,13 @@ class JobManager:
     def resume_all(cls):
         """Restart polling for the jobs that still have something to poll.
 
-        Runs at startup, before any login dialog. Two kinds of job are left
-        alone:
+        Runs at startup, before any login dialog. Two kinds of job are not
+        resumed:
 
           * finished ones -- there is nothing to poll, and resuming them would
             flag them NOT CONNECTED for no reason, a state the monitor refuses
-            to cancel;
+            to cancel. They are still mounted (see ensure_mounted), or Open
+            and Cancel/Delete would do nothing after a restart;
           * ones whose host has no stored credential -- the connection cannot
             succeed, and the monitor thread has no way to ask for one.
 
@@ -536,6 +594,10 @@ class JobManager:
 
             try:
                 if job.status in JOB_TERMINAL_STATES:
+                    # Not polled, but mounted: Open and Cancel/Delete go
+                    # through the handler. Needs no connection, so a missing
+                    # credential does not matter here.
+                    cls.ensure_mounted(job)
                     logging.info(f"Job {uid} already finished ({job.status}). Skipping resume.")
                     continue
 
@@ -601,10 +663,17 @@ class JobManager:
     def load_jobs(cls):
         try:
             jobfile = cls.storage
-            djobs = cls.loadjson(jobfile)
+            with cls.storage_lock:
+                djobs = cls.loadjson(jobfile)
             for uid, djob in djobs.items():
                 try:
                     job = JobExecutor.fromJson(djob)
+                    if job.uid != uid:
+                        # The job is managed under its own uid, so this is the
+                        # one delete_on_disk and persist are handed later.
+                        logging.warning(
+                            f"Job filed under key {uid} in {jobfile} has uid {job.uid}. Managing it as {job.uid}."
+                        )
                     cls.manage(job)
                 except Exception:
                     # Per entry, not per file: fromJson indexes its keys hard
@@ -624,18 +693,34 @@ class JobManager:
 
             logging.error(traceback.format_exc())
 
+    @staticmethod
+    def _entries_for(djobs: Dict, uid: str) -> List[str]:
+        """Keys of every entry in a loaded jobs file that belongs to the job ``uid``.
+
+        Matches the key and the entry's own "uid" field alike: load_jobs manages a
+        job by the uid inside its entry, so when the key disagrees with it (an
+        entry edited or copied by hand), popping by key alone missed it and the
+        job came back on every restart.
+        """
+        return [key for key, djob in djobs.items() if key == uid or (isinstance(djob, dict) and djob.get("uid") == uid)]
+
     @classmethod
     def delete_on_disk(cls, uid):
+        jobfile = cls.storage
         try:
-            jobfile = cls.storage
-            djobs = cls.loadjson(jobfile)
-            djobs.pop(uid)
-            with open(jobfile, "w") as f:
-                json.dump(djobs, f)
-        except KeyError:
-            pass
+            with cls.storage_lock:
+                djobs = cls.loadjson(jobfile)
+                keys = cls._entries_for(djobs, uid)
+                if not keys:
+                    logging.info(f"Job {uid} is not in {jobfile}. Nothing to delete on disk.")
+                    return
+
+                for key in keys:
+                    djobs.pop(key)
+                with open(jobfile, "w") as f:
+                    json.dump(djobs, f)
         except Exception as e:
-            logging.warning(f"Error deleting job: {e}")
+            logging.warning(f"Error deleting job {uid}: {e}")
 
     @staticmethod
     def loadjson(path: Path):

@@ -17,6 +17,7 @@ from commons.pore_networks.remote_workflow.remote_workflow_report import generat
 from commons.pore_networks.simulation_parameters_node import PNM_PARAMETER_TYPE_ATTR, REMOTE_WORKFLOW_TYPE
 from commons.remote import errors
 from commons.remote import utils as slurm_utils
+from commons.remote.constants import JOB_EVENT_COLLECT
 from commons.remote.handlers.PoreNetworkSimulationHandler import collect_two_phase_simulation
 from commons.remote.jobs import JobManager
 from commons.remote.object_transfer import JsonObjectTransfer
@@ -28,6 +29,10 @@ _1hour = 3600  # seconds
 
 
 class PoreNetworkRemoteWorkflowHandler(SlurmJobStatusMixin):
+    # Served from files already on this machine: no connection needed (see
+    # JobExecutor.process). Collect also builds nodes, so it stays on the UI thread.
+    offline_events = frozenset({JOB_EVENT_COLLECT})
+
     JOB_ID_PATTERN = re.compile(r"job_id = ([a-zA-Z0-9]+)")
 
     def __init__(

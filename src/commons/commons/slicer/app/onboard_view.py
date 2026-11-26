@@ -214,6 +214,22 @@ def getEnvironmentForPath(path: str) -> Optional[str]:
     return mapping.get(normalized) or mapping.get(path)
 
 
+def environmentForProject(path: str | Path) -> Optional[str]:
+    """The environment a loaded project belongs to, or None when it cannot be told.
+
+    The one recorded for its path when the project was last used, otherwise
+    the one detected from the scene that is now loaded.
+    """
+    from commons.slicer.app import tryDetectProjectDataType
+
+    recorded = getEnvironmentForPath(str(path))
+    if recorded in LOADERS:
+        return recorded
+
+    detected = tryDetectProjectDataType()
+    return detected if detected in LOADERS else None
+
+
 # ---------------------------------------------------------------------------
 # NetCDF evaluation (suggest an environment from a NetCDF/HDF5 file)
 # ---------------------------------------------------------------------------
@@ -908,7 +924,7 @@ class OnboardWidget(qt.QWidget):
         """
         self.__pickerMode = enabled
 
-        self.__startHeader.setText(("Choose a data type" if enabled else "Start").upper())
+        self.__startHeader.setText(("Choose a Data type" if enabled else "Start").upper())
         self.__openSeparator.setVisible(not enabled)
         self.__openMrmlButton.setVisible(not enabled)
         self.__openNetcdfButton.setVisible(not enabled)
@@ -1319,11 +1335,8 @@ class OnboardWidget(qt.QWidget):
 
         # Project formats go through the same flow as Open Project so the
         # environment is detected and loaded automatically.
-        if suffix == ".mrml":
-            self.__openMrmlScene(Path(pathText))
-            return
-        if suffix == ".nc":
-            self.__openNetcdfProject(Path(pathText))
+        if suffix in (".mrml", ".nc"):
+            self.openProject(Path(pathText))
             return
 
         try:
@@ -1335,6 +1348,30 @@ class OnboardWidget(qt.QWidget):
         # Best effort: after a non-project recent load, see whether the new
         # scene fits a known data type and enter that environment.
         self.__autoEnterEnvironmentFromScene(pathHint=pathText)
+
+    def openProject(self, path: Path) -> None:
+        """Open a project (.mrml or .nc) and move on from the onboarding."""
+        if path.suffix.lower() == ".nc":
+            self.__openNetcdfProject(path)
+        else:
+            self.__openMrmlScene(path)
+
+    def settleLoadedProject(self, path: Path) -> None:
+        """The step after a project is loaded with the onboarding on screen.
+
+        Enters the project's environment -- the one recorded for the path, or
+        the one detected from the data -- or, when none can be told, switches
+        to the data-type picker. Reached through OnboardLayout.onProjectLoaded
+        from every way of loading a project (File > Load Scene, File > Recent,
+        this view's own buttons).
+        """
+        category = environmentForProject(path)
+        if category is not None:
+            recordEnvironmentForPath(str(path), category)
+            self.__loadEnvironmentByName(category)
+            return
+
+        OnboardLayout.showOnlyDataTypes(self.__toolbar)
 
     def __autoEnterEnvironmentFromScene(self, pathHint: Optional[str] = None) -> None:
         from commons.slicer.app import tryDetectProjectDataType
@@ -1371,25 +1408,11 @@ class OnboardWidget(qt.QWidget):
     # -- routing helpers --------------------------------------------------
 
     def __openMrmlScene(self, path: Path) -> None:
-        recorded = getEnvironmentForPath(str(path))
-
+        # Loading takes the next step itself (settleLoadedProject), as it does
+        # for File > Load Scene and File > Recent. A cancelled or failed load
+        # leaves this view as it is.
         events = slicer.modules.AppContextInstance.projectEventsLogic
-        if not events.loadScene(path):
-            return
-
-        # loadScene closes this overlay -- opening a project is the one thing
-        # onboarding exists to get out of the way of. Either branch below
-        # settles what happens next, and the picker branch re-shows it.
-
-        from commons.slicer.app import tryDetectProjectDataType
-
-        category = recorded if recorded in LOADERS else tryDetectProjectDataType()
-        if category and category in LOADERS:
-            recordEnvironmentForPath(str(path), category)
-            self.__loadEnvironmentByName(category)
-            return
-
-        OnboardLayout.showOnlyDataTypes(self.__toolbar)
+        events.loadScene(path)
 
     def __openNetcdfProject(self, path: Path) -> None:
         recorded = getEnvironmentForPath(str(path))
@@ -1587,6 +1610,18 @@ class OnboardLayout:
     def hide(cls) -> None:
         if cls._container is not None:
             cls._container.hide()
+
+    @classmethod
+    def onProjectLoaded(cls, path) -> None:
+        """Take the onboarding's next step for a project just loaded with it on screen.
+
+        Called by the project loader (AppContext) however the project was
+        opened, so the onboarding never stays covering a loaded scene: it enters
+        the project's environment, or shows the data-type picker.
+        """
+        if cls._container is None:
+            return
+        cls._container.settleLoadedProject(Path(path))
 
     @classmethod
     def _onCloseRequested(cls) -> None:
