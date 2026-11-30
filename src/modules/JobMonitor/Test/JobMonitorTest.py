@@ -1,6 +1,6 @@
 from collections import OrderedDict, defaultdict
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from commons.remote.connections import ConnectionManager
 from commons.remote.jobs import JobManager
@@ -119,18 +119,66 @@ class JobMonitorTest(LTracePluginTest):
         widget = self._get_item_widget("uid-idle")
         self.assertFalse(widget.allowCancel)
 
-    def test_cancel_disabled_for_not_connected(self):
+    def test_cancel_enabled_for_not_connected(self):
+        # Cancel/Delete connects before cancelling, so a failed connection is
+        # no reason to grey it out.
         widget = self._get_item_widget("uid-notconn")
-        self.assertFalse(widget.allowCancel)
+        self.assertTrue(widget.allowCancel)
 
-    def test_cancel_enabled_when_connected(self):
+    def test_cancel_enabled_without_a_connection(self):
         job = JobManager.jobs["uid-running"]
-        host_key = job.host.get_key()
+        self.assertFalse(ConnectionManager.check_host(job.host))
 
-        ConnectionManager.connections[host_key] = MagicMock()
+        widget = self._get_item_widget("uid-running")
+        widget.update(job)
+
+        self.assertTrue(widget.allowCancel)
+
+    def _cancel(self, uids, connectHost):
+        """Run the widget's Cancel/Delete on ``uids``, with the connection dialog
+        answered by ``connectHost`` and the cancels themselves not sent."""
+        jobs = [JobManager.jobs[uid] for uid in uids]
+        logic = self._module_widget.logic
+        with (
+            patch.object(logic, "connectHost", side_effect=connectHost) as connect,
+            patch.object(logic, "cancelJobs") as cancel,
+            patch("slicer.util.errorDisplay") as errorDisplay,
+        ):
+            self._module_widget.cancelJobs(jobs)
+        sent = cancel.call_args.args[0] if cancel.called else []
+        return connect, sent, errorDisplay
+
+    def test_cancel_connects_to_the_host_first(self):
+        connect, sent, errorDisplay = self._cancel(["uid-running"], connectHost=lambda host: True)
+
+        connect.assert_called_once_with(JobManager.jobs["uid-running"].host)
+        self.assertEqual([job.uid for job in sent], ["uid-running"])
+        errorDisplay.assert_not_called()
+
+    def test_cancel_on_a_connected_host_does_not_ask(self):
+        job = JobManager.jobs["uid-running"]
+        ConnectionManager.connections[job.host.get_key()] = MagicMock()
         try:
-            widget = self._get_item_widget("uid-running")
-            widget.update(job)
-            self.assertTrue(widget.allowCancel)
+            connect, sent, _ = self._cancel(["uid-running"], connectHost=lambda host: True)
         finally:
-            del ConnectionManager.connections[host_key]
+            del ConnectionManager.connections[job.host.get_key()]
+
+        connect.assert_not_called()
+        self.assertEqual([job.uid for job in sent], ["uid-running"])
+
+    def test_cancel_declined_at_the_connection_cancels_nothing_and_says_so(self):
+        connect, sent, errorDisplay = self._cancel(["uid-running"], connectHost=lambda host: False)
+
+        connect.assert_called_once()
+        self.assertEqual(sent, [])
+        errorDisplay.assert_called_once()
+        self.assertIn("not connected", errorDisplay.call_args.args[0])
+
+    def test_cancelling_several_jobs_asks_once_per_host(self):
+        # Three jobs on Atena 02, one on Zeus 01 (Resources/jobs.json).
+        uids = ["uid-running", "uid-completed", "uid-notconn", "uid-failed"]
+
+        connect, sent, _ = self._cancel(uids, connectHost=lambda host: True)
+
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual([job.uid for job in sent], uids)

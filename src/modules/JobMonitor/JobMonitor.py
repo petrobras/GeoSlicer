@@ -52,8 +52,10 @@ def prettydt(dtt: datetime):
 
 KNOWN_FLAGS = {"@host", "@name", "@status", "@address", "@protocol", "@uid", "@type"}
 # States where we no longer know what the remote side holds, so cancelling
-# would risk losing the reference to the job's folder on the cluster.
-CANCEL_DISABLED_STATES = JOB_DORMANT_STATES | {JOB_STATE_NOTCONNECTED}
+# would risk losing the reference to the job's folder on the cluster. NOT
+# CONNECTED is not one of them: it says the connection failed, not that the
+# job's ids are unknown, and Cancel/Delete now connects before it cancels.
+CANCEL_DISABLED_STATES = JOB_DORMANT_STATES
 # States a job can be pulled out of by reconnecting to its host. Equal to the
 # set above today, but by coincidence rather than by definition: one is about
 # what we may still do remotely, the other about what the user can restart.
@@ -143,13 +145,35 @@ class JobSearchQuery:
         return True
 
 
-def should_allow_cancel(status: str, host_connected: bool) -> bool:
+def should_allow_cancel(status: str) -> bool:
     """Whether the full Cancel/Delete (scancel + remote cleanup) may run.
 
-    Needs a live connection, since the whole point is to reach the cluster,
-    and a state that still mirrors a known remote job.
+    Only the state decides: one that still mirrors a known remote job. The
+    connection is not a condition. It used to be, but since Open stopped
+    connecting, hardly any host is connected while the list is on screen and
+    the action sat greyed out. Cancel/Delete connects first instead (see
+    connect_hosts_of), asking for a password when it has to.
     """
-    return status not in CANCEL_DISABLED_STATES and host_connected
+    return status not in CANCEL_DISABLED_STATES
+
+
+def connect_hosts_of(jobs, is_connected, connect, key=lambda host: host.get_key()) -> Tuple[list, list]:
+    """Make sure each job's host is connected, connecting the ones that are not.
+
+    Returns (jobs whose host is connected, jobs whose host is not). Each host
+    is tried once however many of its jobs are listed: the connection belongs
+    to the host, and asking for the same password once per job would be
+    absurd. `connect` takes a host and says whether it is connected now; the
+    caller decides how (the Job Monitor shows the Reconnect dialog).
+    """
+    connected = {}
+    reachable, unreachable = [], []
+    for job in jobs:
+        hostKey = key(job.host)
+        if hostKey not in connected:
+            connected[hostKey] = bool(is_connected(job.host)) or bool(connect(job.host))
+        (reachable if connected[hostKey] else unreachable).append(job)
+    return reachable, unreachable
 
 
 def should_allow_forget(status: str, host_connected: bool) -> bool:
@@ -174,15 +198,15 @@ def should_allow_forget(status: str, host_connected: bool) -> bool:
     return True
 
 
-def partition_by_cancellable(jobs, host_connected) -> Tuple[list, list]:
-    """Split jobs into those Cancel/Delete can act on and those it cannot.
+def partition_by_cancellable(jobs) -> Tuple[list, list]:
+    """Split jobs into those Cancel/Delete can act on and those it cannot, by state.
 
-    `host_connected` is a callable taking a host, so the caller decides how
-    connectivity is judged and this stays testable without a ConnectionManager.
+    Whether their hosts are connected is settled afterwards, by connecting
+    them (connect_hosts_of), as for a single row.
     """
     deletable, blocked = [], []
     for job in jobs:
-        target = deletable if should_allow_cancel(job.status, host_connected(job.host)) else blocked
+        target = deletable if should_allow_cancel(job.status) else blocked
         target.append(job)
     return deletable, blocked
 
@@ -190,8 +214,8 @@ def partition_by_cancellable(jobs, host_connected) -> Tuple[list, list]:
 def should_allow_reconnect(status: str, host_connected: bool) -> bool:
     """Whether reconnecting to the job's host is worth offering.
 
-    Also true for finished jobs: reconnecting is what makes their remote
-    cleanup available again.
+    Also true for finished jobs, whose host nothing else reconnects. Their
+    remote cleanup no longer needs it first: Cancel/Delete connects itself.
 
     Offered for every job that is not actively polling, whatever check_host
     says about the host. That method reports whether a client object is cached,
@@ -349,12 +373,16 @@ class JobListItemWidget(qt.QWidget):
         reconnAction = menu.addAction("Reconnect")
         reconnAction.triggered.connect(self.reconnected)
         reconnAction.enabled = self.allowRestart
-        reconnAction.setToolTip("Connect to this job's host again, which also re-enables Cancel/Delete.")
+        reconnAction.setToolTip(
+            "Connect to this job's host again, and resume following the job if it is still running."
+        )
         menu.addSeparator()
         cancelAction = menu.addAction("Cancel/Delete")
         cancelAction.triggered.connect(self.onDeleteResults)
         cancelAction.enabled = self.allowCancel
-        cancelAction.setToolTip("Cancel the job and delete its data from the cluster.")
+        cancelAction.setToolTip(
+            "Cancel the job and delete its data from the cluster. Connects to the job's host first if needed."
+        )
         menu.addSeparator()
         forgetAction = menu.addAction("Unlink from cluster")
         forgetAction.triggered.connect(self.onForgetJob)
@@ -400,7 +428,7 @@ class JobListItemWidget(qt.QWidget):
             self.allowLoadData = False
 
         self.allowRestart = should_allow_reconnect(job.status, hostConnected)
-        self.allowCancel = should_allow_cancel(job.status, hostConnected)
+        self.allowCancel = should_allow_cancel(job.status)
         self.allowForget = should_allow_forget(job.status, hostConnected)
 
         if JobMonitorLogic.mustIndicateAging(job):
@@ -438,7 +466,7 @@ class JobListItemWidget(qt.QWidget):
             "cluster taking up space.\n\n"
             "GeoSlicer will no longer know where that folder is, and there is no way to link the job "
             "again afterwards; it would have to be found and deleted by hand.\n\n"
-            "If you can reach the host, use 'Reconnect' and then 'Cancel/Delete' instead: that frees "
+            "If you can reach the host, use 'Cancel/Delete' instead: it connects to the host and frees "
             "the space properly."
         )
         if job is not None:
@@ -759,12 +787,12 @@ class JobMonitorWidget(LTracePluginWidget):
             slicer.util.infoDisplay("No jobs are currently visible.")
             return
 
-        deletable, blocked = partition_by_cancellable(jobs, ConnectionManager.check_host)
+        deletable, blocked = partition_by_cancellable(jobs)
 
         if not deletable:
             slicer.util.warningDisplay(
-                f"None of the {len(jobs)} visible job(s) can be cancelled right now.\n\n"
-                "Cancel/Delete needs a live connection to the job's host. Use 'Reconnect' first, "
+                f"None of the {len(jobs)} visible job(s) can be cancelled.\n\n"
+                "Their state no longer mirrors a job on the cluster. Use 'Reconnect' to resume them, "
                 "or 'Unlink from cluster' on a job you are willing to stop tracking."
             )
             return
@@ -775,18 +803,33 @@ class JobMonitorWidget(LTracePluginWidget):
         self.cancelJobs(deletable)
 
     def cancelJobs(self, jobs):
-        """Cancel/Delete, then report the jobs it could not cancel. Returns at once."""
+        """Cancel/Delete, connecting to the jobs' hosts first, then report the jobs it could not cancel.
+
+        A host that is not connected gets the Reconnect dialog, once however
+        many of its jobs are being cancelled: it connects with the stored
+        password, or asks for one. Jobs whose host stays unconnected (the user
+        backed out, or it failed) are not cancelled. The cancels themselves run
+        in the background, so this returns once the connections are settled.
+        """
+        reachable, unreachable = connect_hosts_of(jobs, ConnectionManager.check_host, self.logic.connectHost)
 
         def report(failed):
-            if failed:
-                names = "\n".join(f"- {job.name} ({job.host.name})" for job, _ in failed)
-                slicer.util.errorDisplay(f"{len(failed)} of {len(jobs)} job(s) could not be cancelled:\n\n{names}")
+            lines = [f"- {job.name} ({job.host.name}): not connected to its host" for job in unreachable]
+            lines += [f"- {job.name} ({job.host.name})" for job, _ in failed]
+            if lines:
+                slicer.util.errorDisplay(
+                    f"{len(lines)} of {len(jobs)} job(s) could not be cancelled:\n\n" + "\n".join(lines)
+                )
+
+        if not reachable:
+            report([])
+            return
 
         try:
-            self.logic.cancelJobs(jobs, onFinished=report)
+            self.logic.cancelJobs(reachable, onFinished=report)
         except RuntimeError as e:
             # The job monitor is not running: nothing was sent.
-            logging.error(f"Failed to cancel {len(jobs)} job(s). Cause: {repr(e)}")
+            logging.error(f"Failed to cancel {len(reachable)} job(s). Cause: {repr(e)}")
             slicer.util.errorDisplay(f"Nothing was cancelled: {e}")
 
     @staticmethod
@@ -800,10 +843,11 @@ class JobMonitorWidget(LTracePluginWidget):
             "Each one is cancelled on the cluster and every result it produced is deleted from the "
             "cluster filesystem. This cannot be undone."
         )
+        informative += "\n\nYou may be asked to connect to their host(s) first."
         if blocked:
             informative += (
-                f"\n\n{len(blocked)} other visible job(s) will be left alone: Cancel/Delete needs a "
-                "live connection to their host."
+                f"\n\n{len(blocked)} other visible job(s) will be left alone: their state no longer "
+                "mirrors a job on the cluster."
             )
         msg.setInformativeText(informative)
         msg.setDetailedText("\n".join(f"{job.name} ({job.status}) on {job.host.name}" for job in deletable))
@@ -822,7 +866,7 @@ class JobMonitorWidget(LTracePluginWidget):
     def reconnectJob(self, job: JobExecutor):
         self.logic.reconnect(job)
         # Refresh every row, not just this one: the connection is per host, so
-        # a successful reconnect re-enables Cancel/Delete for its siblings too.
+        # a successful reconnect changes its siblings' menus too (Reconnect).
         # Jobs that no longer poll (FAILED, CANCELLED) emit no event of their
         # own, so without this their menu would stay stale.
         self.update()
@@ -976,20 +1020,42 @@ class JobMonitorLogic(LTracePluginLogic):
 
         For a job that still has work to follow this also restarts its polling.
         For a finished one there is nothing left to poll, so it only restores
-        the connection -- which is what re-enables the remote Cancel/Delete.
+        the connection.
         """
+        if job.status in JOB_TERMINAL_STATES:
+            self.connectHost(job.host)
+            return
+
         service = getattr(slicer.modules, "RemoteServiceInstance", None)
         if service is None:
             logging.error("Remote service is not available. Cannot reconnect.")
             return
 
         try:
-            if job.status in JOB_TERMINAL_STATES:
-                service.cli.initiateConnectionDialog(job.host)
-            else:
-                service.cli.resume(job)
+            service.cli.resume(job)
         except Exception as e:
             logging.error(f"Failed to reconnect job {job.uid}. Cause: {repr(e)}")
+
+    def connectHost(self, host) -> bool:
+        """Connect to a host the way Reconnect does, and say whether it is connected now.
+
+        Silent with a stored password, a login prompt without one. Answers from
+        the connection itself rather than from the dialog: after a failure the
+        dialog falls back to the account list, where the user may connect some
+        other account, which does nothing for this host.
+        """
+        service = getattr(slicer.modules, "RemoteServiceInstance", None)
+        if service is None:
+            logging.error("Remote service is not available. Cannot connect.")
+            return False
+
+        try:
+            service.cli.initiateConnectionDialog(host)
+        except Exception as e:
+            logging.error(f"Failed to connect to {host.name}. Cause: {repr(e)}")
+            return False
+
+        return ConnectionManager.check_host(host)
 
     def loadResults(self, job):
         if job.status == JOB_STATE_COMPLETED:

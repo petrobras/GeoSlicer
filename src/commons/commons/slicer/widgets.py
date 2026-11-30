@@ -202,7 +202,11 @@ class SingleShotInputWidget(qt.QWidget):
         self.referenceInput.objectName = "Image Segments ComboBox"
 
         self.segmentListLabel = qt.QLabel("Segments: ")
-        self.segmentListWidget = SegmentListWidget(self, checkable=checkable, hideBackground=False)
+        # A labelmap's label 0 is its background: never a segment to select, and
+        # modules map row i onto label i + 1 (or onto labels listed from 1 up).
+        # Listing it shifted every selection by one label, and showed BIN
+        # volumes' background under its color-table name, "Solid".
+        self.segmentListWidget = SegmentListWidget(self, checkable=checkable, hideBackground=True)
         self.segmentListWidget.hide()
         self.segmentListWidget.itemChanged.connect(self._onSegmentListUpdated)
 

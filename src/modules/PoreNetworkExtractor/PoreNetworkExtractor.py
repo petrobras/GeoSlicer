@@ -41,6 +41,10 @@ except ImportError:
 
 MIN_THROAT_RATIO = 0.7
 PNE_TIMEOUT = 3600  # seconds
+MAX_UNPARTITIONED_LABELS = 10  # labelmaps with this many labels or less are likely not partitioned into pores
+
+WARNING_STYLE = "QLabel { color: yellow;}"
+ERROR_STYLE = "QLabel { color: red;}"
 
 
 #
@@ -311,7 +315,7 @@ class PoreNetworkExtractorWidget(LTracePluginWidget):
         buttonsLayout.addWidget(self.cancelButton)
         self.layout.addLayout(buttonsLayout)
         self.warningsLabel = qt.QLabel("")
-        self.warningsLabel.setStyleSheet("QLabel { color: yellow;}")
+        self.warningsLabel.setStyleSheet(WARNING_STYLE)
         self.warningsLabel.setVisible(False)
         self.warningsLabel.setWordWrap(True)
         self.layout.addWidget(self.warningsLabel)
@@ -419,7 +423,8 @@ class PoreNetworkExtractorWidget(LTracePluginWidget):
             parallel_params,
         )
 
-    def setWarning(self, message):
+    def setWarning(self, message: str, style: str = WARNING_STYLE) -> None:
+        self.warningsLabel.setStyleSheet(style)
         self.warningsLabel.setText(message)
         logging.warning(message)
         self.warningsLabel.setVisible(True)
@@ -428,8 +433,8 @@ class PoreNetworkExtractorWidget(LTracePluginWidget):
         input_node = self.inputSelector.currentNode()
 
         if input_node:
-            eval_string = self.evalPoreNode(input_node)
-            self.setWarning(eval_string)
+            eval_string, style = self.evalPoreNode(input_node)
+            self.setWarning(eval_string, style)
 
             self.outputPrefix.setText(input_node.GetName())
             if input_node.IsA("vtkMRMLLabelMapVolumeNode"):
@@ -449,26 +454,56 @@ class PoreNetworkExtractorWidget(LTracePluginWidget):
 
         self.updateSlurmParams()
 
-    def evalPoreNode(self, node):
-        isLabelMap = node.IsA("vtkMRMLLabelMapVolumeNode")
+    def evalPoreNode(self, node) -> Tuple[str, str]:
+        """Describe how the input will be interpreted.
+
+        Returns the message and the QLabel style.
+        """
+        is_label_map = node.IsA("vtkMRMLLabelMapVolumeNode")
         vrange = node.GetImageData().GetScalarRange()
         is_float = node.GetImageData().GetScalarType() in [vtk.VTK_FLOAT, vtk.VTK_DOUBLE]
 
-        if isLabelMap:
+        if is_label_map:
+            # Labels are assumed consecutive; 0 is background
+            number_of_labels = int(vrange[1]) - max(int(vrange[0]), 1) + 1
+            if number_of_labels <= 0:
+                return "No labels were identified in the input labelmap (all voxels are zero).", ERROR_STYLE
+            if number_of_labels == 1:
+                return (
+                    "A single label was identified in the input labelmap. It usually represents an image where the "
+                    "pore space was segmented, but not partitioned into individual pores. Consider running SNOW "
+                    "partitioning (Segmentation → Segment Inspector) before extraction.",
+                    ERROR_STYLE,
+                )
             eval_string = "Input is a labeled pores image for single scale extraction."
+            if number_of_labels <= MAX_UNPARTITIONED_LABELS:
+                eval_string += (
+                    f" Only {number_of_labels} labels are present in the image, which may represent an unpartitioned "
+                    "image with phase segmentation. Consider running SNOW watershed on the porous phase "
+                    "(Segmentation → Segment Inspector), or running a porosity map calculation (Microporosity tab) "
+                    "if this is a multiscale image."
+                )
+            return eval_string, WARNING_STYLE
+
+        if not is_float and vrange[0] == 0 and vrange[1] == 1:
+            return (
+                "Input is a binary image (only 0 and 1 values). It will be interpreted as a single scale binary "
+                "image, with 0 for solid and 1 for pore.",
+                WARNING_STYLE,
+            )
+
+        eval_string = "Input is a porosity map image for multiscale extraction."
+        if is_float and vrange[1] <= 1:
+            eval_string += " Values are float type interpreted as porosity ratio between 0 and 1."
+        elif is_float:
+            eval_string += " Values are float type interpreted as porosity percentage between 0 and 100."
         else:
-            eval_string = "Input is a porosity map image for multiscale extraction."
-            if is_float and vrange[1] <= 1:
-                eval_string += " Values are float type interpreted as porosity ratio between 0 and 1."
-            elif is_float:
-                eval_string += " Values are float type interpreted as porosity percentage between 0 and 100."
-            else:
-                eval_string += " Values are int type interpreted as porosity percentage between 0 and 100."
-            if vrange[1] > 100:
-                eval_string += f" There are numbers over 100 detected ({vrange[1]}), intepreted as 100 porosity."
-            if vrange[0] < 0:
-                eval_string += f" There are negative numbers detected ({vrange[0]}), intepreted as 0 porosity."
-        return eval_string
+            eval_string += " Values are int type interpreted as porosity percentage between 0 and 100."
+        if vrange[1] > 100:
+            eval_string += f" There are numbers over 100 detected ({vrange[1]}), interpreted as 100 porosity."
+        if vrange[0] < 0:
+            eval_string += f" There are negative numbers detected ({vrange[0]}), interpreted as 0 porosity."
+        return eval_string, WARNING_STYLE
 
     def isValidPoreNode(self, node):
         if node.IsA("vtkMRMLLabelMapVolumeNode"):

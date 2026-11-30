@@ -4,7 +4,7 @@ import slicer
 
 import numpy as np
 
-from commons.slicer.helpers import tryGetNode
+from commons.slicer.helpers import create_color_table, segmentProportionFromLabelMap, tryGetNode
 from commons.slicer.tests.ltrace_plugin_test import LTracePluginTest
 from commons.slicer.tests.utils import (
     load_project,
@@ -224,6 +224,36 @@ class MicrotomRemoteTest(LTracePluginTest):
 
         segmentList.item(0).setCheckState(2)
         assert applyButton.enabled, "Apply button should be enabled"
+
+    def test_binary_labelmap_lists_only_its_label_and_selects_it(self) -> None:
+        """A BIN labelmap names its background "Solid" (RawLoader's terminology
+        table). It must not be listed, and the one row left must be label 1."""
+        self._widgets["SimulationComboBox"].setCurrentText("Pore Size Distribution")
+        self._widgets["SingleShotRadioButton"].setChecked(True)
+
+        colorNode = create_color_table(
+            "bin_colors",
+            colors=[(1.0, 149 / 255, 0.0, 0.0), (0.0, 0.5, 1.0, 1.0)],
+            color_names=["Solid", "Pore"],
+            add_background=False,
+        )
+        labelmapNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode", "bin_labelmap")
+        labelmapNode.CreateDefaultDisplayNodes()
+        slicer.util.updateVolumeFromArray(labelmapNode, np.random.randint(2, size=(16, 16, 16)).astype(np.uint8))
+        labelmapNode.GetDisplayNode().SetAndObserveColorNodeID(colorNode.GetID())
+
+        self._widgets["segmentationInput"].setCurrentNode(labelmapNode)
+        wait(0.5)
+
+        segmentList = self._widgets["segmentList"]
+        assert segmentList.count == 1, f"Expected only 'Pore' but got {segmentList.count} rows"
+        assert segmentList.item(0).text() == "Pore", f"Expected 'Pore' but got '{segmentList.item(0).text()}'"
+        assert segmentList.item(0).checkState() == 2, "The only row should be checked automatically"
+
+        # What onApply sends for the checked rows
+        selection = self._widgets["SingleShotInputWidget"].getSelectedSegments()
+        labels = sorted(v for v in segmentProportionFromLabelMap(labelmapNode) if v != "total")
+        assert [labels[i] for i in selection] == [1]
 
     def test_apply_must_be_enabled_after_close_popup_informing_no_segment_selected(self) -> None:
         load_project(PROJECT_FILE)

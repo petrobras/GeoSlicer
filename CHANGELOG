@@ -1,3 +1,33 @@
+# v2.10.1 - 2026-11-30
+
+## Highlights:
+- Finished remote jobs now survive a restart: they are mounted on startup, their results can be opened, and removed jobs no longer come back. (PL-3336)
+- Label map segment lists no longer show the background label, and modules now use the label that was checked.
+- Screenshot can capture several views at once. (PL-3244)
+
+## New features:
+- Screenshot can now capture several views at once, and its overwrite warning covers every image being saved. (PL-3244)
+
+## Improvements:
+- Opening a finished job's results from the Job Monitor no longer waits on an SSH connection and works with the host disconnected, since results are loaded from local files. (PL-3336)
+- Job Monitor's Cancel/Delete is always enabled and connects to the host before it runs.
+- Improved the PNM extractor warnings. (PL-3292)
+- Added tests for Screenshot capture failures. (PL-3244)
+- Moved `LICENSE.md` to the repository root, updated its link in `README.md`, and updated the GeoSlicer base file URLs in `BUILD.md`.
+
+## Bug fixes:
+- Fixed finished remote jobs not being mounted after a restart, which made Open and Cancel/Delete silently do nothing on them. (PL-3336)
+- Fixed Microtom remote jobs loading no results when collected after a restart; a completed job's status and end time are now saved. (PL-3336)
+- Fixed removed or unlinked jobs coming back after a restart when their `jobs.json` entry was filed under a key other than their uid, or was saved again while being removed. (PL-3336)
+- Fixed PNM simulation jobs losing their job folder name when loaded. (PL-3331)
+- Fixed the `keyring` import on startup. (PL-3331)
+- Fixed segment lists showing a label map's background (label 0), listed as "Solid" for BIN volumes, which failed with "Please select at least one segment" when selected.
+- Fixed label map inputs selecting the wrong label, or raising `IndexError`, in Segment Inspector, Thin Section Auto Registration, RockSinGAN and Image Log Instance Segmenter (Islands/Snow), and check marks moving one label down when a segment list was rebuilt.
+- Fixed File > Load Scene and File > Recent not entering the loaded project's environment. With the onboarding open, GeoSlicer now enters the project's environment or shows the data-type picker; otherwise, when the project belongs to another environment, it asks whether to switch.
+- Fixed Variogram Analysis crashing with a segment of interest (SOI). (PL-3335)
+- Fixed `import torch` failing on Linux with `undefined symbol: __nvJitLinkComplete_12_4` when a system CUDA in `LD_LIBRARY_PATH` shadowed the bundled libraries, as seen in RockSinGAN. The Linux launcher now adds the bundled CUDA and torch libraries to its library paths, as the Windows launcher already does. (PL-3337)
+- Fixed issues in the deploy script. (PL-3340)
+
 # v2.10.0 - 2026-11-11
 
 ## Highlights:

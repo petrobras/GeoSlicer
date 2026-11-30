@@ -10,6 +10,7 @@ from commons.slicer_utils import getResourcePath
 
 GRAPHIC_VIEW_DATA = "GraphicViewData"
 SLICE_VIEW_DATA = "SliceViewData"
+THREED_VIEW_NAME = "3D View"
 
 
 def _captureRenderWindow(renderWindow, isTransparent, fileName):
@@ -73,6 +74,85 @@ def _captureSliceView(sliceName, isTransparent, fileName):
         renderWindow.SetAlphaBitPlanes(alphaBitPlanes)
 
 
+def _isViewShown(viewName):
+    layoutManager = slicer.app.layoutManager()
+    if viewName == THREED_VIEW_NAME:
+        widget = layoutManager.threeDWidget(0) if layoutManager.threeDViewCount > 0 else None
+    else:
+        widget = layoutManager.sliceWidget(viewName)
+    return widget is not None and widget.isVisible()
+
+
+def _captureView(viewName, isTransparent, fileName):
+    if viewName == THREED_VIEW_NAME:
+        _capture3DView(isTransparent, fileName)
+    else:
+        _captureSliceView(viewName, isTransparent, fileName)
+
+
+def _suffixedFileName(fileName, viewName):
+    path = Path(fileName)
+    suffix = viewName.replace(" View", "").replace(" ", "_")
+    return str(path.with_name(f"{path.stem}_{suffix}{path.suffix}"))
+
+
+def viewGroupFileNames(fileName, viewNames):
+    """Return the files where each view of a group is saved, besides the mosaic saved at fileName."""
+    return [_suffixedFileName(fileName, viewName) for viewName in viewNames]
+
+
+def _buildMosaic(imageFiles, columns, isTransparent, fileName):
+    """Compose the images into a grid, each one centered in a cell as large as the biggest image."""
+    images = [qt.QImage(str(imageFile)) for imageFile in imageFiles]
+    if any(image.isNull() for image in images):
+        raise RuntimeError("Failed to load the captured views to build the mosaic.")
+
+    cellWidth = max(image.width() for image in images)
+    cellHeight = max(image.height() for image in images)
+    rows = -(-len(images) // columns)
+
+    mosaic = qt.QImage(cellWidth * columns, cellHeight * rows, qt.QImage.Format_ARGB32)
+    mosaic.fill(qt.QColor(0, 0, 0, 0 if isTransparent else 255))
+
+    painter = qt.QPainter(mosaic)
+    for index, image in enumerate(images):
+        row, column = divmod(index, columns)
+        x = column * cellWidth + (cellWidth - image.width()) // 2
+        y = row * cellHeight + (cellHeight - image.height()) // 2
+        painter.drawImage(x, y, image)
+    painter.end()
+
+    if not mosaic.save(fileName, "PNG"):
+        raise RuntimeError(f"Failed to save the screenshot to {fileName}.")
+
+
+def _captureViewGroup(viewNames, columns, isTransparent, fileName):
+    """Capture each view to '<name>_<view>.png' and compose them into a mosaic saved at fileName.
+
+    If any of the views is not shown in the current layout, the Four-Up layout is used temporarily,
+    since rendering a hidden view gives an invalid image.
+    """
+    layoutManager = slicer.app.layoutManager()
+    previousLayout = layoutManager.layout
+    switchLayout = not all(_isViewShown(viewName) for viewName in viewNames)
+    if switchLayout:
+        layoutManager.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
+        slicer.app.processEvents()
+
+    try:
+        slicer.util.forceRenderAllViews()
+        viewFiles = viewGroupFileNames(fileName, viewNames)
+        for viewName, viewFile in zip(viewNames, viewFiles):
+            _captureView(viewName, isTransparent, viewFile)
+        _buildMosaic(viewFiles, columns, isTransparent, fileName)
+    finally:
+        if switchLayout:
+            layoutManager.setLayout(previousLayout)
+            slicer.app.processEvents()
+
+    return viewFiles
+
+
 def _captureGraphView(viewIdentifier, fileName):
     plotItem = slicer.util.getModuleWidget("ImageLogData").getGraphicViewPlotItem(viewIdentifier)
     if isinstance(plotItem, pg.PlotItem):
@@ -82,7 +162,15 @@ def _captureGraphView(viewIdentifier, fileName):
 
 class ScreenshotWidget(qt.QDialog):
     VIEW_OPTION = ["Red", "Green", "Yellow"]
-    THREED_VIEW_OPTION = "3D View"
+    THREED_VIEW_OPTION = THREED_VIEW_NAME
+    ALL_VIEWS_OPTION = "All Views"
+    ALL_SLICES_OPTION = "All 2D Slices"
+    # Views of each group (row-major order) and the number of columns of its mosaic
+    VIEW_GROUPS = {
+        ALL_VIEWS_OPTION: (["Red", THREED_VIEW_OPTION, "Green", "Yellow"], 2),
+        ALL_SLICES_OPTION: (VIEW_OPTION, 3),
+    }
+    FIXED_OPTIONS = [THREED_VIEW_OPTION] + VIEW_OPTION + [ALL_VIEWS_OPTION, ALL_SLICES_OPTION]
     FONT_ANNOTATION_INITIAL_VALUE = 12
 
     SETTINGS_NAME = "ScreenShotWidget"
@@ -123,7 +211,7 @@ class ScreenshotWidget(qt.QDialog):
                     imagelogOptions.append(value["name"])
                     self.imagelogValidIds.append(key)
 
-        options = [self.THREED_VIEW_OPTION] + self.VIEW_OPTION + imagelogOptions
+        options = self.FIXED_OPTIONS + imagelogOptions
         for option in options:
             self.viewCombobox.addItem(option)
         self.viewCombobox.currentText = slicer.app.settings().value(self.VIEW_SETTINGS_KEY, self.THREED_VIEW_OPTION)
@@ -205,6 +293,7 @@ class ScreenshotWidget(qt.QDialog):
         removeTextButton.clicked.connect(self.removeText)
 
         self.setWindowIcon(qt.QIcon(getResourcePath("Icons") / "png" / self.ICON))
+        self._updateOptionsState()
 
     def addText(self):
         input_text = self.input.text
@@ -218,13 +307,20 @@ class ScreenshotWidget(qt.QDialog):
             del self.saved_lines[-1]
             self.renderText()
 
-    def viewIndexChange(self, index):
-        self.annotationsOptionsWidget.setEnabled(True)
-        if index > 3:
-            id = self.imagelogValidIds[index - 4]
-            if self.imagelogViews[id]["type"] == GRAPHIC_VIEW_DATA:
-                self.annotationsOptionsWidget.setEnabled(False)
+    def _imagelogIdFromIndex(self, index):
+        """Return the ImageLog view identifier of a combobox index, or None for the fixed options."""
+        offset = len(self.FIXED_OPTIONS)
+        if index < offset:
+            return None
+        return self.imagelogValidIds[index - offset]
 
+    def _updateOptionsState(self):
+        imagelogId = self._imagelogIdFromIndex(self.viewCombobox.currentIndex)
+        isGraphicView = imagelogId is not None and self.imagelogViews[imagelogId]["type"] == GRAPHIC_VIEW_DATA
+        self.annotationsOptionsWidget.setEnabled(not isGraphicView)
+
+    def viewIndexChange(self, index):
+        self._updateOptionsState()
         self.clearAll()
 
     def clearAll(self):
@@ -239,14 +335,22 @@ class ScreenshotWidget(qt.QDialog):
         viewName = self.viewCombobox.currentText
         viewIndex = self.viewCombobox.currentIndex
         text = self.get_saved_text()
-        if viewIndex == 0:  # 3D VIEW
+        if viewName == self.THREED_VIEW_OPTION:
             self.renderIn3DView(text, textColor)
 
-        elif viewIndex in [1, 2, 3]:  # RED, GREEN or YELLOW Camera
+        elif viewName in self.VIEW_OPTION:  # RED, GREEN or YELLOW Camera
             self.renderInView(text, viewName, textColor)
 
+        elif viewName in self.VIEW_GROUPS:
+            viewNames, _ = self.VIEW_GROUPS[viewName]
+            for groupViewName in viewNames:
+                if groupViewName == self.THREED_VIEW_OPTION:
+                    self.renderIn3DView(text, textColor)
+                else:
+                    self.renderInView(text, groupViewName, textColor)
+
         else:  # ImageLog Views
-            id = self.imagelogValidIds[viewIndex - 4]
+            id = self._imagelogIdFromIndex(viewIndex)
             if self.imagelogViews[id]["type"] == SLICE_VIEW_DATA:
                 self.renderInView(text, f"ImageLogSliceView{id}", textColor)
 
@@ -310,25 +414,55 @@ class ScreenshotWidget(qt.QDialog):
         if not fileName.lower().endswith(".png"):
             fileName += ".png"
 
+        if viewName in self.VIEW_GROUPS and not self._confirmOverwriteViewFiles(fileName, viewName):
+            return
+
         directory = str(Path(fileName).parent.absolute())
         slicer.app.settings().setValue(self.VIEW_SETTINGS_KEY, viewName)
         slicer.app.settings().setValue(self.IS_TRANSPARENT_SETTINGS_KEY, str(isTransparent))
         slicer.app.settings().setValue(self.SAVE_DIRECTORY_SETTINGS_KEY, directory)
 
-        if viewIndex == 0:  # 3D VIEW
+        try:
+            self._capture(viewName, viewIndex, isTransparent, fileName)
+        except Exception as error:
+            slicer.util.errorDisplay(f"Failed to save the screenshot:\n{error}", parent=self)
+            return
+
+        self.accept()
+
+    def _confirmOverwriteViewFiles(self, fileName, viewName):
+        """The save dialog only asks about the mosaic file, so ask before overwriting the files of each view.
+
+        The mosaic file is listed too, so the message shows everything that will be replaced.
+        """
+        viewNames, _ = self.VIEW_GROUPS[viewName]
+        viewFiles = [Path(viewFile) for viewFile in viewGroupFileNames(fileName, viewNames)]
+        if not any(viewFile.exists() for viewFile in viewFiles):
+            return True  # Only the mosaic may exist, and the save dialog already asked about it
+        existingFiles = [path.name for path in [Path(fileName), *viewFiles] if path.exists()]
+        return slicer.util.confirmYesNoDisplay(
+            "The following files already exist and will be replaced:\n" + "\n".join(existingFiles) + "\n\nContinue?",
+            windowTitle="Replace files",
+            parent=self,
+        )
+
+    def _capture(self, viewName, viewIndex, isTransparent, fileName):
+        if viewName == self.THREED_VIEW_OPTION:
             _capture3DView(isTransparent, fileName)
 
-        elif viewIndex in [1, 2, 3]:  # RED, GREEN or YELLOW Camera
+        elif viewName in self.VIEW_OPTION:  # RED, GREEN or YELLOW Camera
             _captureSliceView(viewName, isTransparent, fileName)
 
+        elif viewName in self.VIEW_GROUPS:
+            viewNames, columns = self.VIEW_GROUPS[viewName]
+            _captureViewGroup(viewNames, columns, isTransparent, fileName)
+
         else:  # ImageLog Views
-            id = self.imagelogValidIds[viewIndex - 4]
+            id = self._imagelogIdFromIndex(viewIndex)
             if self.imagelogViews[id]["type"] == GRAPHIC_VIEW_DATA:
                 _captureGraphView(id, fileName)
             else:
                 _captureSliceView(f"ImageLogSliceView{id}", isTransparent, fileName)
-
-        self.accept()
 
     def onReject(self):
         self.saved_lines = []

@@ -14,7 +14,6 @@
             "lib/$slicer_dir/qt-scripted-modules/SegmentEditorEngrave.py",
             "lib/$slicer_dir/qt-scripted-modules/SegmentEditorSurfaceCut.py",
             "src/modules/ThinSectionInstanceSegmenter/Resources/generate_color_tables.py",
-            "tools/deploy/Assets/LICENSE.md",
             "lib/Python/Lib/site-packages/PySide2/d3dcompiler_47.dll",
             "lib/Python/Lib/site-packages/PySide2/libGLESv2.dll",
             "lib/Python/Lib/site-packages/PySide2/opengl32sw.dll",
@@ -87,7 +86,6 @@
             "lib/$slicer_dir/qt-scripted-modules/SegmentEditorEngrave.py",
             "lib/$slicer_dir/qt-scripted-modules/SegmentEditorSurfaceCut.py",
             "src/modules/ThinSectionInstanceSegmenter/Resources/generate_color_tables.py",
-            "tools/deploy/Assets/LICENSE.md",
             "lib/Python/lib/python3.12/site-packages/PySide2/Qt/lib/libQt5WebEngineCore.so.5",
             "lib/Python/lib/python3.12/site-packages/PySide2/Qt/lib/libicudata.so.56",
             "lib/Python/lib/python3.12/site-packages/PySide2/Qt/lib/libQt5Gui.so.5",
@@ -154,14 +152,6 @@
         ["linux", "tools/deploy/Assets/Tesseract-OCR.tar.xz", "bin"],
         ["windows", "tools/deploy/Assets/Tesseract-OCR.zip", "bin"],
         ["tools/deploy/Resources/*", "LTrace/Resources"]
-    ],
-
-    "OpenSourceRepoFiles" : [
-        ["tools/deploy/Assets/LICENSE.md", ""]
-    ],
-    "LargeFilesClosedSourceHostOnly" : [
-        "tools/deploy/Assets/Tesseract-OCR.zip",
-        "tools/deploy/Assets/Tesseract-OCR.tar.xz"
     ],
     "Patches" : {
         "win32": [["monai", "lib/Python/lib/site-packages", 2],

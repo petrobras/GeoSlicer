@@ -50,8 +50,8 @@ GeoSlicer is built on top of a modified version of 3D Slicer called **GeoSlicerB
 
 -   **Download the pre-built binaries (Recommended)**: This is the easiest and fastest way to get started. You can download the pre-built binaries for your operating system from the links below:
 
-    *   [Windows amd64](https://objectstorage.sa-saopaulo-1.oraclecloud.com/p/fTj1fha337JiQkTHVSJZzN1tNVvz7VFJ9mcfFlNpy6csjwIgIgy-KtH_h_PZoHhJ/n/grrjnyzvhu1t/b/General_ltrace_files/o/GeoSlicer/base/release/win32/GeoSlicer-2.7.1-2025-08-07-win-amd64.zip)
-    *   [Linux amd64](https://objectstorage.sa-saopaulo-1.oraclecloud.com/p/wxxSabOwh2b69CV3EodNcWF3srseT-R6D-5aUFTlv-KBqGNhKyF_eeV86WWhTR3O/n/grrjnyzvhu1t/b/General_ltrace_files/o/GeoSlicer/base/release/linux/GeoSlicer-2.7.1-2025-08-07-linux-amd64.tar.gz)
+    *   [Windows amd64](https://github.com/ltracegeo/geoslicerbase/releases/latest)
+    *   [Linux amd64](https://grrjnyzvhu1t.objectstorage.sa-saopaulo-1.oci.customer-oci.com/p/IvnQG46kCcInAIJ7OqcIzOh_RPLmbudnam615QN-X5bFHxdaRpv8ISm8d5Bd5jME/n/grrjnyzvhu1t/b/General_ltrace_files/o/GeoSlicer/base/release/linux/GeoSlicer-2.10.0-2026-11-18-linux-amd64.tar.gz)
 -   **Build from source**: If you need to make changes to the base application, you can build GeoSlicerBase from the source by cloning the [geoslicerbase](https://github.com/ltracegeo/geoslicerbase) and [slicer](https://github.com/ltracegeo/Slicer) repositories.
 
 ## 3. Python Dependencies
