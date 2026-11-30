@@ -87,6 +87,6 @@ authors:
   affiliation: "LTrace Geosciences"
   orcid: ""
 title: "GeoSlicer - Integrated Open-Source Digital Rocks Platform"
-version: 2.10.0
-date-released: "2026-11-11"
+version: 2.10.1
+date-released: "2026-11-30"
 url: "https://github.com/petrobras/GeoSlicer"
